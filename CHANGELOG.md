@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+- **Single-server startup**: `start.sh` now builds the SPA and serves API +
+  UI from one FastAPI process on `$PORT` (same origin), fixing preview
+  probes that expected `GET /api/health` on the ship port. `main.py` mounts
+  `frontend/dist` with an index.html fallback for SPA routes like
+  `/share/<token>`.
+
 ## 0.7.0
 - Change orders & cost-to-complete forecasting (`backend/app/forecast.py`,
   pure functions): **EAC = billed to date + committed (approved COs) +

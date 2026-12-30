@@ -515,3 +515,12 @@ h1 {
   .cash-list li { flex-direction: column; align-items: flex-start; gap: 2px; }
   .finding { font-size: 0.88rem; }
 }
+
+/* Share links (0.8.0): export/share row on the pay app detail view. */
+.share-panel { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+.share-link-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.share-url {
+  font-size: 0.85rem; padding: 6px 8px; background: var(--surface, #f4f6f4);
+  border: 1px solid var(--line, #d5ddd5); border-radius: 6px;
+  max-width: 100%; overflow-wrap: anywhere; word-break: break-all;
+}

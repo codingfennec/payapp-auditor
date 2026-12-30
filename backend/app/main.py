@@ -1,8 +1,10 @@
 """FastAPI application for PayApp Auditor."""
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from .config import VERSION
 from .auth import router as auth_router
@@ -46,3 +48,21 @@ def health() -> dict:
 
 app.include_router(auth_router)
 app.include_router(domain_router)
+
+# Serve the built SPA (frontend/dist) from the same origin as the API, so the
+# app runs as a single process on $PORT (preview ship serves /api/health and
+# the UI from one server). The mount must come last so /api/* wins, and it
+# falls back to index.html for SPA paths like /share/<token>.
+SPA_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+
+
+class SPAStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope):
+        try:
+            return await super().get_response(path, scope)
+        except Exception:  # unknown SPA path -> index.html for client routing
+            return await super().get_response("index.html", scope)
+
+
+if SPA_DIST.is_dir():
+    app.mount("/", SPAStaticFiles(directory=SPA_DIST, html=True), name="spa")

@@ -743,6 +743,136 @@ function retainageCents(total, pct) {
   return Math.round((total * pct) / 100)
 }
 
+/** Authenticated file download (CSV/PDF exports). */
+async function downloadFile(path, token, onNotice) {
+  try {
+    const res = await fetch(path, { headers: { Authorization: `Bearer ${token}` } })
+    if (!res.ok) throw new Error(`Export failed (${res.status})`)
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = path.endsWith('.csv') ? 'audit-report.csv' : 'audit-report.pdf'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+  } catch (err) {
+    onNotice(err.message)
+  }
+}
+
+function SharePanel({ token, payAppId, onNotice }) {
+  const [link, setLink] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  async function createLink() {
+    setBusy(true)
+    try {
+      const data = await api(`/api/pay-apps/${payAppId}/share`, token, { method: 'POST' })
+      setLink({ ...data, url: `${window.location.origin}/share/${data.token}` })
+    } catch (err) {
+      onNotice(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(link.url)
+      onNotice('Share link copied.')
+    } catch {
+      onNotice('Copy failed — select the link text manually.')
+    }
+  }
+
+  return (
+    <div className="share-panel">
+      <button className="btn" disabled={busy} onClick={createLink}>
+        {busy ? '…' : link ? 'New share link' : 'Create share link'}
+      </button>
+      {link && (
+        <div className="share-link-row">
+          <code className="share-url">{link.url}</code>
+          <button className="btn small" onClick={copy}>Copy</button>
+          <span className="muted small">Expires {new Date(link.expires_at).toLocaleString()}</span>
+        </div>
+      )}
+      <p className="muted small">
+        Read-only report link — no sign-in needed, expires automatically.
+      </p>
+    </div>
+  )
+}
+
+/** Unauthenticated read-only report view at /share/<token>. */
+function SharedReport({ token }) {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    fetch(`/api/share/${encodeURIComponent(token)}`)
+      .then(async (res) => {
+        const body = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(body.detail || `Request failed (${res.status})`)
+        setData(body)
+      })
+      .catch((e) => setError(e.message))
+  }, [token])
+
+  if (error) {
+    return (
+      <main className="auth-page">
+        <div className="auth-card">
+          <h1>PayApp Auditor</h1>
+          <p className="error" role="alert">{error}</p>
+          <p className="muted">Share links are read-only and expire — ask the auditor for a fresh one.</p>
+        </div>
+      </main>
+    )
+  }
+  if (!data) return <main className="auth-page"><p>Loading shared report…</p></main>
+
+  const { pay_app, findings, lines, expires_at } = data
+  return (
+    <main className="app">
+      <header className="topbar">
+        <div>
+          <strong>PayApp Auditor</strong>
+          <span className="badge">Shared report · read-only</span>
+        </div>
+      </header>
+      <h2>{pay_app.pay_app_number}{pay_app.is_final ? <span className="badge"> final</span> : null}</h2>
+      <dl className="kv">
+        <dt>Period</dt><dd>{pay_app.period_start} → {pay_app.period_end}</dd>
+        <dt>Company</dt><dd>{pay_app.company}</dd>
+        <dt>Billed to date</dt><dd>{cents(pay_app.billed_to_date_cents)}</dd>
+        <dt>Retainage held</dt><dd>{cents(pay_app.retainage_held_cents)}</dd>
+        <dt>Net due</dt><dd>{cents(pay_app.net_due_cents)}</dd>
+        <dt>Link expires</dt><dd>{new Date(expires_at).toLocaleString()}</dd>
+      </dl>
+      <h3>Lines</h3>
+      <ul className="sov-lines">
+        {lines.map((l) => (
+          <li key={l.line_number} className="sov-row">
+            <div className="sov-main">
+              <span className="sov-num">#{l.line_number}</span>
+              <span className="sov-desc">{l.description}</span>
+            </div>
+            <div className="sov-side">
+              <span className="muted">budget {cents(l.budget_cents)}</span>
+              <strong>billed {cents(l.billed_to_date_cents)}</strong>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <h3>Findings</h3>
+      <FindingList findings={findings} />
+    </main>
+  )
+}
+
 function PayAppDetail({ token, payAppId, canEdit, onNotice, onBack }) {
   const [payApp, setPayApp] = useState(null)
   const [findings, setFindings] = useState(null)
@@ -834,10 +964,17 @@ function PayAppDetail({ token, payAppId, canEdit, onNotice, onBack }) {
         <button className="btn" disabled={busy} onClick={runAudit}>
           {busy ? 'Auditing…' : 'Run audit'}
         </button>
+        <button className="btn" onClick={() => downloadFile(`/api/pay-apps/${payAppId}/report.csv`, token, onNotice)}>
+          Export CSV
+        </button>
+        <button className="btn" onClick={() => downloadFile(`/api/pay-apps/${payAppId}/report.pdf`, token, onNotice)}>
+          Export PDF
+        </button>
         {findings === null ? <span className="muted">Findings: …</span>
           : count === 0 ? <span className="badge ok">Clean — no findings</span>
           : <span className="badge warn">{count} finding{count === 1 ? '' : 's'}</span>}
       </div>
+      <SharePanel token={token} payAppId={payAppId} onNotice={onNotice} />
       {findings !== null && <FindingList findings={findings} />}
     </section>
   )
@@ -987,7 +1124,7 @@ function Dashboard({ token, user, onLogout }) {
   )
 }
 
-export default function App() {
+function AppMain() {
   const [session, setSession] = useState(null)
   const [checking, setChecking] = useState(true)
 
@@ -1016,4 +1153,10 @@ export default function App() {
       onLogout={() => { localStorage.removeItem(TOKEN_KEY); setSession(null) }}
     />
   )
+}
+export default function App() {
+  // Unauthenticated read-only share route: /share/<token>
+  const shareMatch = window.location.pathname.match(/^\/share\/([^/]+)$/)
+  if (shareMatch) return <SharedReport token={shareMatch[1]} />
+  return <AppMain />
 }

@@ -6,18 +6,18 @@ Subcontractor draw review & lien waiver compliance.
 
 - **Backend**: FastAPI + SQLAlchemy/SQLite (`backend/`)
 - **Frontend**: React + Vite SPA (`frontend/`)
-- **One start script**: `./start.sh` boots API on **:8000** and SPA on **:5173** (Vite proxies `/api` to the API).
+- **One start script**: `./start.sh` boots a single FastAPI server on **`$PORT`** (default :8000) that serves both the JSON API (`/api/*`) and the built SPA from `frontend/dist` — one origin, so `/api/health` and the UI always live on the same port (required for preview ship probes).
 
 ## Quickstart
 
 ```bash
 cp .env.example .env   # set SECRET_KEY; DB path comes from DB_PATH (default data/payapp.db)
-./start.sh             # boots API (:8000) and SPA (:5173)
+./start.sh             # builds the SPA and serves API + UI on :8000 (or $PORT)
 ```
 
-Open http://localhost:5173 — the dashboard shows API/DB health.
+Open http://localhost:8000 — the dashboard shows API/DB health.
 
-**Stop**: Ctrl-C in the terminal running `./start.sh` (both processes are trapped and terminated).
+**Stop**: Ctrl-C in the terminal running `./start.sh`.
 
 ## API
 
