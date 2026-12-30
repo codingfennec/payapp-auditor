@@ -21,7 +21,7 @@ Open http://localhost:8000 — the dashboard shows API/DB health.
 
 ## API
 
-- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.7.0"}` (public)
+- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.8.0"}` (public, exempt from rate limiting)
 - `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
 - Protected (`Authorization: Bearer <token>`): `GET /api/projects`,
   `GET /api/projects/{id}/contracts`, `GET /api/contracts/{id}`,
@@ -82,6 +82,31 @@ Open http://localhost:8000 — the dashboard shows API/DB health.
     unconditional status + findings; `POST /api/contracts/{id}/waiver-audit`
     persists findings onto the affected pay apps. A final payment lacking a
     received unconditional waiver is an **error**-severity finding.
+- Export & share (0.8.0):
+  - `GET /api/pay-apps/{id}/export.csv` and `GET /api/pay-apps/{id}/export.pdf`
+    render the persisted findings — the same rows the UI shows — with
+    contract/pay-app context, severity, and suggested fixes. Role-isolated
+    (subcontractors get 403 on other companies' draws).
+  - `POST /api/pay-apps/{id}/share` mints a read-only token link
+    (`SHARE_TTL_HOURS`, default 24h); `GET /api/share/{token}` is public,
+    unauthenticated, and returns **410** once expired. The SPA renders
+    `/share/<token>` as a standalone report page.
+- Rate limiting: sliding-window middleware over `/api/*` —
+  `RATE_LIMIT_PER_MIN` (default 600) requests per 60s per client IP.
+  Over the limit → **429** with a `Retry-After` header. `/api/health` exempt.
+- No outbound HTTP calls anywhere in the app (all I/O is local SQLite +
+  static files), so there is no external-timeout surface.
+
+## Backup & restore
+
+```bash
+.venv/bin/python scripts/backup_db.py                    # → data/backups/payapp-<ts>.db (integrity-checked)
+.venv/bin/python scripts/restore_db.py data/backups/payapp-<ts>.db [target.db]
+```
+
+Restore moves any existing target aside to `<target>.pre-restore` first and
+runs `PRAGMA integrity_check` on the result, so a restore is never a
+one-way door and always lands on a consistent DB.
 
 ## Auth & roles
 
@@ -120,7 +145,10 @@ PYTHONPATH=backend .venv/bin/python -c "from app.db import engine; from app.migr
 | `DB_PATH` | SQLite file path | `data/payapp.db` |
 | `API_PORT` | API port | `8000` |
 | `UI_PORT` | SPA port | `5173` |
-| `APP_VERSION` | Version reported by `/api/health` | `0.1.0` |
+| `APP_VERSION` | Version reported by `/api/health` | `0.8.0` |
+| `SHARE_TTL_HOURS` | Share-link lifetime | `24` |
+| `RATE_LIMIT_PER_MIN` | API requests/min/IP (429 + Retry-After when exceeded) | `600` |
+| `BACKUP_DIR` | Where `backup_db.py` writes | `data/backups/` |
 
 `.env` is gitignored; commit changes to `.env.example`.
 
@@ -135,9 +163,10 @@ python3 -m venv .venv && .venv/bin/pip install -r backend/requirements.txt pytes
 
 ```
 backend/app/     FastAPI app (config, db, models, main)
-backend/tests/   pytest smoke tests
+backend/tests/   pytest suite (93 tests, all green)
 frontend/        Vite React SPA
-start.sh         single start script (API + SPA)
+scripts/         backup_db.py, restore_db.py (integrity-checked)
+start.sh         single start script (API + SPA, binds 0.0.0.0:$PORT)
 logs/            api.log, ui.log
-data/            SQLite database (gitignored)
+data/            SQLite database + backups/ (gitignored)
 ```

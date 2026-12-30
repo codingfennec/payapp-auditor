@@ -1,11 +1,35 @@
 # Changelog
 
-## Unreleased
-- **Single-server startup**: `start.sh` now builds the SPA and serves API +
-  UI from one FastAPI process on `$PORT` (same origin), fixing preview
-  probes that expected `GET /api/health` on the ship port. `main.py` mounts
-  `frontend/dist` with an index.html fallback for SPA routes like
-  `/share/<token>`.
+## 0.8.0
+- **Export, sharing and hardening** (this release):
+  - **CSV/PDF report export**: `GET /api/pay-apps/{id}/export.csv` and
+    `.../export.pdf` render the *persisted* findings — byte-for-byte the
+    same rows the UI shows — with contract/pay-app context and severity.
+    `backend/app/export.py` holds the pure formatters (CSV quoting,
+    dependency-free PDF writer). Role-isolated like the rest of the API.
+  - **Token share links**: `POST /api/pay-apps/{id}/share` mints a
+    `token_urlsafe(24)` link (migration **0005**, reversible, additive);
+    `GET /api/share/{token}` is public read-only and returns **410** once
+    `SHARE_TTL_HOURS` (default 24h) elapses. The SPA adds a share panel on
+    the pay app detail view plus an unauthenticated `/share/<token>` page.
+  - **Rate limiting**: sliding-window middleware (`backend/app/ratelimit.py`)
+    caps `/api/*` at `RATE_LIMIT_PER_MIN` (default 600) per client IP per
+    60s; over the limit → **429 with `Retry-After`**. `/api/health` is
+    exempt so monitoring pings are never throttled.
+  - **Backup/restore**: `scripts/backup_db.py` (online SQLite backup API,
+    integrity-checked output) and `scripts/restore_db.py` (moves any
+    existing target aside to `.pre-restore`, integrity-checks the result).
+    Verified: backup → restore into a fresh DB round-trips cleanly.
+  - **No outbound HTTP**: the app makes zero external HTTP calls, so no
+    timeout surface exists; all I/O is local (SQLite + static files).
+  - **Single-server startup**: `start.sh` builds the SPA and serves API +
+    UI from one FastAPI process on `$PORT` (same origin), fixing preview
+    probes that expected `GET /api/health` on the ship port. `main.py`
+    mounts `frontend/dist` with an index.html fallback for SPA routes like
+    `/share/<token>`. Binds `0.0.0.0`, honors `$PORT`.
+- Tests: +8 pytest (CSV matches on-screen findings, PDF non-empty, share
+  mint/read/expire, rate-limit 429 + Retry-After, migration 0005
+  reversibility, backup→restore into a fresh DB); 93 total, all green.
 
 ## 0.7.0
 - Change orders & cost-to-complete forecasting (`backend/app/forecast.py`,
