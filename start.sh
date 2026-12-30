@@ -25,12 +25,17 @@ if [ ! -d "$ROOT/.venv" ]; then
   "$ROOT/.venv/bin/pip" install -q -r "$ROOT/backend/requirements.txt"
 fi
 
-# Frontend deps + production build (served by FastAPI, same origin as /api)
-if [ ! -d "$ROOT/frontend/node_modules" ]; then
-  (cd "$ROOT/frontend" && npm install --no-audit --no-fund)
-fi
+# Frontend deps + production build (served by FastAPI, same origin as /api).
+# A build failure must NOT prevent the API from starting: /api/health is the
+# preview probe and must always answer. dist/ is committed as a fallback, so
+# a fresh checkout can skip npm entirely when node_modules is absent.
 if [ ! -f "$ROOT/frontend/dist/index.html" ]; then
-  (cd "$ROOT/frontend" && npm run build)
+  if [ ! -d "$ROOT/frontend/node_modules" ]; then
+    (cd "$ROOT/frontend" && npm install --no-audit --no-fund) || \
+      echo "WARN: npm install failed; serving API only (no SPA build)"
+  fi
+  (cd "$ROOT/frontend" && npm run build) || \
+    echo "WARN: frontend build failed; serving API only (no SPA build)"
 fi
 
 echo "PayApp Auditor running on http://0.0.0.0:$PORT (API + SPA, single origin)"
