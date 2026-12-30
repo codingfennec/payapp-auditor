@@ -243,6 +243,27 @@ ALTER TABLE change_orders_old RENAME TO change_orders;
 
 MIGRATIONS.append(Migration("0004_change_orders_forecast", M0004_UP, M0004_DOWN))
 
+# 0005: read-only share links for audit reports. Purely additive: the
+# downgrade drops the table only, so no other data is touched.
+M0005_UP = """
+CREATE TABLE share_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    token TEXT NOT NULL UNIQUE,
+    pay_app_id INTEGER NOT NULL REFERENCES pay_apps(id) ON DELETE CASCADE,
+    expires_at TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX idx_share_links_pay_app ON share_links(pay_app_id);
+"""
+
+M0005_DOWN = """
+DROP INDEX IF EXISTS idx_share_links_pay_app;
+DROP TABLE IF EXISTS share_links;
+"""
+
+MIGRATIONS.append(Migration("0005_share_links", M0005_UP, M0005_DOWN))
+
 BACKUP_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "backups"
 
 

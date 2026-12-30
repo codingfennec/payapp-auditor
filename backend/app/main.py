@@ -8,6 +8,7 @@ from .config import VERSION
 from .auth import router as auth_router
 from .routes import router as domain_router
 from .db import check_db, init_db
+from .ratelimit import RateLimitMiddleware
 
 
 @asynccontextmanager
@@ -18,6 +19,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="PayApp Auditor", version=VERSION, lifespan=lifespan)
 
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],

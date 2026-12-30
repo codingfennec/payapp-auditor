@@ -18,7 +18,7 @@ from app.seed import seed  # noqa: E402
 EXPECTED_TABLES = {
     "users", "projects", "contracts", "sov_lines", "change_orders",
     "pay_apps", "pay_app_lines", "lien_waivers", "audit_findings", "imports",
-    "schema_migrations",
+    "share_links", "schema_migrations",
 }
 
 
@@ -43,7 +43,7 @@ def engine(tmp_path, monkeypatch):
 def test_upgrade_creates_all_tables(engine):
     applied = migrations.upgrade(engine)
     assert applied == ["0001_initial", "0002_waiver_rules", "0003_audit_report",
-                       "0004_change_orders_forecast"]
+                       "0004_change_orders_forecast", "0005_share_links"]
     assert EXPECTED_TABLES <= set(inspect(engine).get_table_names())
 
 
@@ -52,7 +52,7 @@ def test_upgrade_is_idempotent(engine):
     assert migrations.upgrade(engine) == []
     assert migrations.applied_ids(engine) == [
         "0001_initial", "0002_waiver_rules", "0003_audit_report",
-        "0004_change_orders_forecast"]
+        "0004_change_orders_forecast", "0005_share_links"]
 
 
 def test_migration_0004_allows_negative_co_and_preserves_rows(engine):
@@ -82,6 +82,7 @@ def test_migration_0004_allows_negative_co_and_preserves_rows(engine):
     # reversible: down restores the CHECK (negative rows must be gone first)
     with engine.begin() as conn:
         conn.execute(text("DELETE FROM change_orders WHERE amount_cents < 0"))
+    assert migrations.downgrade(engine, db_path=engine.db_path) == ["0005_share_links"]
     reverted = migrations.downgrade(engine, db_path=engine.db_path)
     assert reverted == ["0004_change_orders_forecast"]
     with engine.connect() as conn:
@@ -97,7 +98,8 @@ def test_migration_0002_is_reversible_and_preserves_data(engine):
         conn.execute(text("INSERT INTO users (name, email, password_hash) "
                           "VALUES ('x', 'x@x.dev', 'h')"))
         conn.execute(text("INSERT INTO projects (name, state) VALUES ('p', 'TX')"))
-    # roll back 0004, 0003 then 0002: projects/state column disappears, data preserved
+    # roll back 0005, 0004, 0003 then 0002: projects/state column disappears, data preserved
+    assert migrations.downgrade(engine, db_path=engine.db_path) == ["0005_share_links"]
     assert migrations.downgrade(engine, db_path=engine.db_path) == ["0004_change_orders_forecast"]
     assert migrations.downgrade(engine, db_path=engine.db_path) == ["0003_audit_report"]
     reverted = migrations.downgrade(engine, db_path=engine.db_path)
@@ -129,6 +131,8 @@ def test_migration_0003_is_reversible_and_preserves_data(engine):
                           "description, budget_cents) VALUES (:c, 1, 'l', 100)"),
                      {"c": contract_id})
     reverted = migrations.downgrade(engine, db_path=engine.db_path)
+    assert reverted == ["0005_share_links"]
+    reverted = migrations.downgrade(engine, db_path=engine.db_path)
     assert reverted == ["0004_change_orders_forecast"]
     reverted = migrations.downgrade(engine, db_path=engine.db_path)
     assert reverted == ["0003_audit_report"]
@@ -153,6 +157,8 @@ def test_downgrade_backs_up_then_drops(engine):
         conn.execute(text("INSERT INTO users (name, email, password_hash) "
                           "VALUES ('x', 'x@x.dev', 'h')"))
     reverted = migrations.downgrade(engine, db_path=engine.db_path)
+    assert reverted == ["0005_share_links"]
+    reverted = migrations.downgrade(engine, db_path=engine.db_path)
     assert reverted == ["0004_change_orders_forecast"]
     reverted = migrations.downgrade(engine, db_path=engine.db_path)
     assert reverted == ["0003_audit_report"]
@@ -172,6 +178,7 @@ def test_downgrade_backs_up_then_drops(engine):
 
 def test_downgrade_twice_is_safe(engine):
     migrations.upgrade(engine)
+    assert migrations.downgrade(engine) == ["0005_share_links"]
     assert migrations.downgrade(engine) == ["0004_change_orders_forecast"]
     assert migrations.downgrade(engine) == ["0003_audit_report"]
     assert migrations.downgrade(engine) == ["0002_waiver_rules"]

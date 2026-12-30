@@ -26,7 +26,9 @@ from .audit import (
     audit_pay_app,
 )
 from .auth import current_user
+from .config import SHARE_TTL_HOURS
 from .db import get_session
+from .export import findings_csv, findings_pdf
 from .forecast import billed_to_date, co_totals, forecast
 from .importer import ImportError_, parse_file
 from .models import (
@@ -39,6 +41,7 @@ from .models import (
     PayApp,
     PayAppLine,
     Project,
+    ShareLink,
     SovLine,
 )
 from .security import FULL_ACCESS_ROLES
@@ -1185,3 +1188,116 @@ def run_waiver_audit(contract_id: int, user=Depends(current_user),
     session.commit()
     return {"state": state, "findings": [f.to_dict() for f in findings],
             "persisted": persisted}
+
+
+# --- export, share links, hardening ----------------------------------------
+
+def _report_summary(pay_app: PayApp) -> dict:
+    """Draw context shared by CSV/PDF exports and the share payload."""
+    contract = pay_app.contract
+    billed = sum(line.billed_to_date_cents for line in pay_app.lines)
+    held = _retainage_cents(billed, contract.retainage_pct)
+    return {
+        "pay_app_id": pay_app.id,
+        "pay_app_number": pay_app.pay_app_number,
+        "period_start": pay_app.period_start,
+        "period_end": pay_app.period_end,
+        "company": contract.user.company if contract.user else "",
+        "contract_number": contract.contract_number,
+        "billed_to_date_cents": billed,
+        "retainage_held_cents": held,
+        "net_due_cents": billed - held,
+        "is_final": pay_app.is_final,
+    }
+
+
+def _findings_rows(session: Session, pay_app_id: int) -> list[dict]:
+    rows = (session.query(AuditFinding)
+            .filter(AuditFinding.pay_app_id == pay_app_id)
+            .order_by(AuditFinding.id).all())
+    return [{"rule": r.code, "severity": r.severity, "message": r.message,
+             "detail": r.detail, "suggestion": r.suggestion} for r in rows]
+
+
+@router.get("/pay-apps/{pay_app_id}/report.csv")
+def export_report_csv(pay_app_id: int, user=Depends(current_user),
+                      session: Session = Depends(get_session)):
+    """CSV export of the persisted findings — same rows the UI renders."""
+    from fastapi.responses import Response as RawResponse
+
+    pay_app = session.get(PayApp, pay_app_id)
+    if pay_app is None:
+        raise HTTPException(status_code=404, detail="Pay app not found")
+    _assert_contract_access(user, pay_app.contract)
+    data = findings_csv(_report_summary(pay_app), _findings_rows(session, pay_app_id))
+    filename = f"payapp-{pay_app.pay_app_number}-audit.csv".replace(" ", "_")
+    return RawResponse(content=data, media_type="text/csv",
+                       headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.get("/pay-apps/{pay_app_id}/report.pdf")
+def export_report_pdf(pay_app_id: int, user=Depends(current_user),
+                      session: Session = Depends(get_session)):
+    """PDF export of the same findings, formatted for printing/sharing."""
+    from fastapi.responses import Response as RawResponse
+
+    pay_app = session.get(PayApp, pay_app_id)
+    if pay_app is None:
+        raise HTTPException(status_code=404, detail="Pay app not found")
+    _assert_contract_access(user, pay_app.contract)
+    data = bytes(findings_pdf(_report_summary(pay_app), _findings_rows(session, pay_app_id)))
+    filename = f"payapp-{pay_app.pay_app_number}-audit.pdf".replace(" ", "_")
+    return RawResponse(content=data, media_type="application/pdf",
+                       headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+
+
+@router.post("/pay-apps/{pay_app_id}/share", status_code=201)
+def create_share_link(pay_app_id: int, user=Depends(current_user),
+                      session: Session = Depends(get_session)) -> dict:
+    """Mint a read-only share token for this pay app's audit report.
+
+    The token is the only credential the share page needs; it expires after
+    ``SHARE_TTL_HOURS`` (default 24h).
+    """
+    from datetime import datetime, timedelta, timezone
+    import secrets as _secrets
+
+    pay_app = session.get(PayApp, pay_app_id)
+    if pay_app is None:
+        raise HTTPException(status_code=404, detail="Pay app not found")
+    _assert_contract_access(user, pay_app.contract)
+    expires = datetime.now(timezone.utc) + timedelta(hours=SHARE_TTL_HOURS)
+    link = ShareLink(token=_secrets.token_urlsafe(24),
+                     pay_app_id=pay_app.id,
+                     expires_at=expires.isoformat(),
+                     created_by=user.id)
+    session.add(link)
+    session.commit()
+    return {"token": link.token, "expires_at": link.expires_at,
+            "path": f"/share/{link.token}"}
+
+
+@router.get("/share/{token}")
+def get_shared_report(token: str, session: Session = Depends(get_session)) -> dict:
+    """Public, read-only view of one shared pay app report. No auth needed."""
+    from datetime import datetime, timezone
+
+    link = session.query(ShareLink).filter_by(token=token).one_or_none()
+    if link is None:
+        raise HTTPException(status_code=404, detail="Share link not found")
+    expires = datetime.fromisoformat(link.expires_at)
+    if expires.tzinfo is None:
+        expires = expires.replace(tzinfo=timezone.utc)
+    if expires <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=410, detail="Share link expired")
+    pay_app = session.get(PayApp, link.pay_app_id)
+    if pay_app is None:
+        raise HTTPException(status_code=404, detail="Pay app not found")
+    return {"pay_app": _report_summary(pay_app),
+            "lines": [{"line_number": l.sov_line.line_number,
+                       "description": l.sov_line.description,
+                       "budget_cents": l.sov_line.budget_cents,
+                       "billed_to_date_cents": l.billed_to_date_cents}
+                      for l in pay_app.lines],
+            "findings": _findings_rows(session, pay_app.id),
+            "expires_at": link.expires_at}

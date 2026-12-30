@@ -159,6 +159,9 @@ class PayApp(Base):
     findings: Mapped[list["AuditFinding"]] = relationship(
         back_populates="pay_app", cascade="all, delete-orphan"
     )
+    share_links: Mapped[list["ShareLink"]] = relationship(
+        cascade="all, delete-orphan"
+    )
 
 
 class PayAppLine(Base):
@@ -191,6 +194,26 @@ class LienWaiver(Base):
 
     contract: Mapped[Contract] = relationship(back_populates="lien_waivers")
     pay_app: Mapped[PayApp | None] = relationship()
+
+
+class ShareLink(Base):
+    """Read-only share token for one pay app's audit report.
+
+    Tokens are unguessable (``secrets.token_urlsafe``) and expire; the share
+    endpoint needs no session, so the token itself is the credential.
+    """
+
+    __tablename__ = "share_links"
+    __table_args__ = (UniqueConstraint("token"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token: Mapped[str] = mapped_column(String(64), unique=True)
+    pay_app_id: Mapped[int] = mapped_column(ForeignKey("pay_apps.id", ondelete="CASCADE"))
+    expires_at: Mapped[str] = mapped_column(String(40))  # ISO-8601 UTC
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now
+    )
 
 
 class AuditFinding(Base):
