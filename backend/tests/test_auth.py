@@ -117,7 +117,7 @@ def test_subcontractor_sees_only_own_contracts_and_pay_apps(client):
     assert contracts[0]["contract_number"] == "SUB-100"
 
     pay_apps = client.get("/api/pay-apps", headers=_auth(token)).json()
-    assert len(pay_apps) == 1  # only Acme's own draw
+    assert len(pay_apps) == 2  # Acme's own draws: PA-001 and PA-002
 
 
 def test_subcontractor_gets_403_on_other_company_pay_app(client):
@@ -125,7 +125,7 @@ def test_subcontractor_gets_403_on_other_company_pay_app(client):
     # find Delta Electric's pay app via the owner view
     owner_token = _login(client, "owner@payapp.demo")
     all_pay_apps = client.get("/api/pay-apps", headers=_auth(owner_token)).json()
-    assert len(all_pay_apps) == 3
+    assert len(all_pay_apps) == 4  # 3 contracts' PA-001 + SUB-100's PA-002
     delta_pay_app_id = next(p["id"] for p in all_pay_apps if p["company"] == "Delta Electric Inc")
 
     res = client.get(f"/api/pay-apps/{delta_pay_app_id}", headers=_auth(token))
@@ -148,7 +148,7 @@ def test_subcontractor_can_view_own_pay_app(client):
 def test_pm_and_accountant_see_all_draws(client):
     for email in ("pm@payapp.demo", "accountant@payapp.demo"):
         token = _login(client, email)
-        assert len(client.get("/api/pay-apps", headers=_auth(token)).json()) == 3
+        assert len(client.get("/api/pay-apps", headers=_auth(token)).json()) == 4
 
 
 def test_health_is_public(client):

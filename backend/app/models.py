@@ -101,6 +101,7 @@ class SovLine(Base):
     line_number: Mapped[int] = mapped_column(Integer)
     description: Mapped[str] = mapped_column(String(400))
     budget_cents: Mapped[int] = mapped_column(Integer)
+    includes_change_order: Mapped[bool] = mapped_column(Boolean, default=False)
 
     contract: Mapped[Contract] = relationship(back_populates="sov_lines")
 
@@ -200,6 +201,7 @@ class AuditFinding(Base):
     severity: Mapped[str] = mapped_column(String(16), default="warn")
     message: Mapped[str] = mapped_column(Text)
     detail: Mapped[str] = mapped_column(Text, default="")
+    suggestion: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     pay_app: Mapped[PayApp] = relationship(back_populates="findings")

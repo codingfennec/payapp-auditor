@@ -145,6 +145,38 @@ def seed(engine: Engine) -> dict[str, int]:
                                        this_payment_cents=this_payment))
                 counts["pay_app_lines"] += 1
 
+            # SUB-100 gets a second draw (PA-002) with three injected errors:
+            # two lines over-billed against their SOV budget and a change
+            # order baked into a line budget while also carried in the ledger.
+            # The seed runs the audit engine on it so the demo UI shows real
+            # findings immediately; SUB-200/SUB-300 draws stay clean.
+            if number == "SUB-100":
+                sov_line_ids[1].includes_change_order = True  # CO-001 baked in
+                second = PayApp(contract=contract, pay_app_number="PA-002",
+                                period_start="2026-12-01", period_end="2026-12-31",
+                                status="imported", import_record=import_record)
+                session.add(second)
+                counts["pay_apps"] += 1
+                session.flush()
+                # (billed_to_date, this_payment/stored) per line, in cents —
+                # lines 1 and 3 exceed their SOV budgets (3.5M / 2.0M cents);
+                # line 2 is within budget and carries the change-order flag.
+                # Stored materials stay at 0 on the over-billed lines so the
+                # draw surfaces exactly the three injected errors.
+                injected = [(4_000_000, 0),          # budget 3_500_000 -> over
+                            (2_000_000, 2_000_000),  # budget 3_000_000, CO flag
+                            (2_500_000, 0)]          # budget 2_000_000 -> over
+                for sov_line, (billed, this_pay) in zip(sov_line_ids, injected):
+                    session.add(PayAppLine(pay_app=second, sov_line=sov_line,
+                                           billed_to_date_cents=billed,
+                                           this_payment_cents=this_pay))
+                    counts["pay_app_lines"] += 1
+                session.add(LienWaiver(contract=contract, pay_app=second,
+                                       waiver_type="conditional", state="CA",
+                                       amount_cents=sum(b for b, _ in injected),
+                                       received=True, executed_date="2026-12-31"))
+                counts["lien_waivers"] += 1
+
             if not is_final:
                 # Final draws intentionally lack the unconditional waiver on
                 # SUB-300 so the tracker flags a live high-severity finding.
@@ -158,8 +190,44 @@ def seed(engine: Engine) -> dict[str, int]:
                                    received=True, executed_date="2026-11-30"))
             counts["lien_waivers"] += 2
 
-        session.add(AuditFinding(pay_app_id=first_pay_app_id, code="info_retainage", severity="info",
-                                 message="Retainage withheld at 10% per contract terms."))
+        # Run the audit engine over every seeded pay app and persist findings,
+        # so the demo UI shows a clean draw (PA-001) and an errored draw
+        # (PA-002, three injected errors) without manual intervention.
+        from .audit import (
+            ContractSnapshot,
+            PayAppLineSnapshot,
+            PayAppSnapshot,
+            _retainage_cents,
+            audit_pay_app,
+        )
+
+        for pay_app in session.query(PayApp).all():
+            contract = pay_app.contract
+            contract_snap = ContractSnapshot(
+                retainage_pct=contract.retainage_pct,
+                change_orders=[{"co_number": co.co_number,
+                                "amount_cents": co.amount_cents,
+                                "approved": co.approved}
+                               for co in contract.change_orders],
+            )
+            lines = [PayAppLineSnapshot(
+                line_number=line.sov_line.line_number,
+                budget_cents=line.sov_line.budget_cents,
+                completed_to_date_cents=line.billed_to_date_cents,
+                stored_materials_cents=line.this_payment_cents,
+                includes_change_order=line.sov_line.includes_change_order)
+                for line in pay_app.lines]
+            total = sum(line.completed_to_date_cents for line in lines)
+            retainage = _retainage_cents(total, contract.retainage_pct)
+            findings = audit_pay_app(contract_snap, PayAppSnapshot(
+                lines=lines, stated_total_cents=total,
+                stated_retainage_cents=retainage,
+                stated_net_due_cents=total - retainage))
+            for f in findings:
+                session.add(AuditFinding(pay_app_id=pay_app.id, code=f.rule,
+                                         severity=f.severity, message=f.message,
+                                         detail=f.detail, suggestion=f.suggestion))
+                counts["findings"] = counts.get("findings", 0) + 1
 
         session.commit()
 

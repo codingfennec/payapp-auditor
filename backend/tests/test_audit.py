@@ -119,14 +119,14 @@ def test_stored_material_double_bill_fires():
 
 
 def test_each_finding_is_fully_described():
-    """Every rule ships a human-readable message and detail rationale."""
+    """Every rule ships a message, detail rationale, and suggested fix."""
     contract, pay_app = _clean()
     pay_app.stated_total_cents = 1
     pay_app.stated_retainage_cents = 1
     pay_app.stated_net_due_cents = 1
     pay_app.lines[0] = PayAppLineSnapshot(1, 100, -1, -1)
     for f in audit_pay_app(contract, pay_app):
-        assert f.message and f.detail, f.rule
+        assert f.message and f.detail and f.suggestion, f.rule
 
 
 def test_engine_is_pure_and_fast_on_500_lines():
@@ -222,9 +222,10 @@ def _audit_overbilling(client, auth, contract_id):
     res = client.post(f"/api/pay-apps/{pay_app_id}/audit", headers=auth)
     rules = {f["rule"] for f in res.json()["findings"]}
     assert "LINE_OVER_BILLED" in rules
-    # findings persisted and readable
+    # findings persisted and readable, with suggested corrections
     stored = client.get(f"/api/pay-apps/{pay_app_id}/findings", headers=auth).json()
     assert {f["rule"] for f in stored} == rules
+    assert all(f["suggestion"] for f in stored)
 
 
 def test_api_audit_role_isolation(client):

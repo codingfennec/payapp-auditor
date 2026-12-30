@@ -179,6 +179,23 @@ ALTER TABLE projects DROP COLUMN state;
 
 MIGRATIONS.append(Migration("0002_waiver_rules", M0002_UP, M0002_DOWN))
 
+# 0003: audit report UI + project dashboard support.
+# - audit_findings.suggestion: the actionable next step shown beside each finding.
+# - sov_lines.includes_change_order: flags a line whose SOV budget already
+#   contains a change order, so the CO_DOUBLE_COUNT rule can fire from DB data.
+M0003_UP = """
+ALTER TABLE audit_findings ADD COLUMN suggestion TEXT NOT NULL DEFAULT '';
+ALTER TABLE sov_lines ADD COLUMN includes_change_order INTEGER NOT NULL DEFAULT 0
+    CHECK (includes_change_order IN (0, 1));
+"""
+
+M0003_DOWN = """
+ALTER TABLE sov_lines DROP COLUMN includes_change_order;
+ALTER TABLE audit_findings DROP COLUMN suggestion;
+"""
+
+MIGRATIONS.append(Migration("0003_audit_report", M0003_UP, M0003_DOWN))
+
 BACKUP_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "backups"
 
 

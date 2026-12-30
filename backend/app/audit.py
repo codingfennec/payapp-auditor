@@ -53,16 +53,18 @@ from dataclasses import dataclass, field
 
 @dataclass
 class Finding:
-    """One audit finding: rule id, severity, human-readable explanation."""
+    """One audit finding: rule id, severity, explanation, suggested fix."""
 
     rule: str
     severity: str  # "info" | "warn" | "error"
     message: str
     detail: str = ""
+    suggestion: str = ""  # actionable next step for the reviewer
 
     def to_dict(self) -> dict:
         return {"rule": self.rule, "severity": self.severity,
-                "message": self.message, "detail": self.detail}
+                "message": self.message, "detail": self.detail,
+                "suggestion": self.suggestion}
 
 
 @dataclass
@@ -120,7 +122,9 @@ def audit_pay_app(contract: ContractSnapshot,
                     f"Line {line.line_number}: negative {label} "
                     f"({value} cents).",
                     "Negative billing figures indicate a credit or data-entry "
-                    "error; review before approving the draw."))
+                    "error; review before approving the draw.",
+                    "Correct the figure, or record the credit as a separate "
+                    "change order and re-import the pay app."))
 
     # LINE_OVER_BILLED — cumulative billing may not exceed the SOV budget.
     for line in pay_app.lines:
@@ -132,7 +136,9 @@ def audit_pay_app(contract: ContractSnapshot,
                 f"cents against a {line.budget_cents} cent budget "
                 f"(over by {excess} cents).",
                 "Cumulative billing exceeds the schedule-of-values line "
-                "budget; the excess has no contract basis."))
+                "budget; the excess has no contract basis.",
+                "Reduce the billed amount to the line budget, or raise the "
+                "SOV line budget via an approved change order."))
 
     # TOTAL_MISMATCH — stated total vs sum of lines.
     if pay_app.stated_total_cents is not None and pay_app.stated_total_cents != total:
@@ -141,7 +147,9 @@ def audit_pay_app(contract: ContractSnapshot,
             f"Stated total {pay_app.stated_total_cents} cents does not equal "
             f"the sum of line amounts ({total} cents).",
             "The draw form's total must equal the sum of its lines; a "
-            "mismatch means an arithmetic error or dropped rows."))
+            "mismatch means an arithmetic error or dropped rows.",
+            "Recompute the total as the sum of the line amounts and "
+            "resubmit the draw form."))
 
     # RETAINAGE_MISMATCH — stated retainage vs contract percentage.
     if pay_app.stated_retainage_cents is not None:
@@ -152,7 +160,9 @@ def audit_pay_app(contract: ContractSnapshot,
                 f"does not equal {contract.retainage_pct}% of the billed "
                 f"total ({expected_retainage} cents).",
                 "Retainage is a fixed contract percentage of work billed; "
-                "any deviation misstates the withheld amount."))
+                "any deviation misstates the withheld amount.",
+                f"Set retainage to {contract.retainage_pct}% of the billed "
+                "total, per the contract."))
 
     # NET_DUE_MISMATCH — net due = total − retainage.
     if pay_app.stated_net_due_cents is not None:
@@ -163,7 +173,9 @@ def audit_pay_app(contract: ContractSnapshot,
                 f"Stated net due {pay_app.stated_net_due_cents} cents does "
                 f"not equal total minus retainage ({expected_net} cents).",
                 "Net due must equal total minus retainage; the draw form's "
-                "arithmetic is inconsistent."))
+                "arithmetic is inconsistent.",
+                "Set net due to total minus retainage and recheck the draw "
+                "form's arithmetic."))
 
     # CO_DOUBLE_COUNT — a change order counted more than once.
     seen_co: set[str] = set()
@@ -175,7 +187,9 @@ def audit_pay_app(contract: ContractSnapshot,
                 f"Change order {number} appears more than once in the "
                 "change-order ledger.",
                 "Duplicate change order records double-count the amount "
-                "against the contract value."))
+                "against the contract value.",
+                "Delete the duplicate ledger entry so each change order is "
+                "counted exactly once."))
         seen_co.add(number)
     co_total = sum(int(co.get("amount_cents", 0))
                    for co in contract.change_orders if co.get("approved", True))
@@ -187,7 +201,9 @@ def audit_pay_app(contract: ContractSnapshot,
                 f"change order, and {co_total} cents of change orders are "
                 "carried separately.",
                 "Counting a change order in both the SOV budget and the "
-                "change-order ledger inflates contract value and draw limits."))
+                "change-order ledger inflates contract value and draw limits.",
+                "Remove the change order from the SOV budget (or from the "
+                "ledger) so it is counted exactly once."))
 
     # MATERIAL_DOUBLE_BILL — stored materials on a fully billed line.
     for line in pay_app.lines:
@@ -199,6 +215,8 @@ def audit_pay_app(contract: ContractSnapshot,
                 "budget.",
                 "Stored materials are billed before installation; billing "
                 "them on a fully billed line double-bills the same value. "
-                "Confirm the materials are not also billed as installed work."))
+                "Confirm the materials are not also billed as installed work.",
+                "Defer the material billing until the line has remaining "
+                "budget, or confirm the materials are not billed twice."))
 
     return findings

@@ -150,6 +150,7 @@ def _pay_app_out(pay_app: PayApp) -> dict:
         "status": pay_app.status,
         "is_final": pay_app.is_final,
         "company": pay_app.contract.user.company if pay_app.contract and pay_app.contract.user else "",
+        "retainage_pct": pay_app.contract.retainage_pct if pay_app.contract else 0.0,
         "waivers": [
             {"waiver_type": w.waiver_type, "scope": w.scope, "received": w.received,
              "amount_cents": w.amount_cents, "executed_date": w.executed_date}
@@ -158,6 +159,8 @@ def _pay_app_out(pay_app: PayApp) -> dict:
         "lines": [
             {"line_number": line.sov_line.line_number,
              "description": line.sov_line.description,
+             "budget_cents": line.sov_line.budget_cents,
+             "includes_change_order": line.sov_line.includes_change_order,
              "billed_to_date_cents": line.billed_to_date_cents,
              "stored_materials_cents": line.this_payment_cents}
             for line in pay_app.lines
@@ -192,6 +195,97 @@ def get_project(project_id: int, user=Depends(current_user),
         contracts = [c for c in contracts if c.user_id == user.id]
     return {**_project_out(project),
             "contracts": [_contract_out(c) for c in contracts]}
+
+
+@router.get("/projects/{project_id}/dashboard")
+def project_dashboard(project_id: int, user=Depends(current_user),
+                      session: Session = Depends(get_session)) -> dict:
+    """Project-level financial dashboard.
+
+    Reconciliation rules (all integer cents, matching the engine):
+    - billed_to_date per SOV line = max billed_to_date across its pay apps
+      (billed-to-date is cumulative, so the latest draw wins),
+    - retainage_held = round(contract-billed total * retainage_pct),
+    - cost_to_complete = contract value - billed to date,
+    - cash_flow points = cumulative billed per pay app, ordered by period.
+    Subcontractors see only their own contracts' numbers.
+    """
+    project = session.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    contracts = session.query(Contract).filter_by(project_id=project.id).all()
+    if user.role not in FULL_ACCESS_ROLES:
+        contracts = [c for c in contracts if c.user_id == user.id]
+
+    contract_value = 0
+    billed_total = 0
+    retainage_held = 0
+    per_contract: list[dict] = []
+    cash_flow: list[dict] = []
+    for contract in sorted(contracts, key=lambda c: c.id):
+        totals = contract_totals(session, contract)
+        # Cumulative billed per SOV line: latest (max) billed_to_date wins.
+        billed_by_line: dict[int, int] = {}
+        for pay_app in contract.pay_apps:
+            for line in pay_app.lines:
+                if line.billed_to_date_cents > billed_by_line.get(line.sov_line_id, 0):
+                    billed_by_line[line.sov_line_id] = line.billed_to_date_cents
+        billed = sum(billed_by_line.values())
+        held = _retainage_cents(billed, contract.retainage_pct)
+        contract_value += totals["contract_value_cents"]
+        billed_total += billed
+        retainage_held += held
+        per_contract.append({
+            "contract_id": contract.id,
+            "contract_number": contract.contract_number,
+            "company": contract.user.company if contract.user else "",
+            "contract_value_cents": totals["contract_value_cents"],
+            "billed_to_date_cents": billed,
+            "retainage_held_cents": held,
+            "cost_to_complete_cents": totals["contract_value_cents"] - billed,
+            "retainage_pct": contract.retainage_pct,
+        })
+        # Cash-flow points: one per pay app, ordered by period end.
+        for pay_app in sorted(contract.pay_apps,
+                              key=lambda p: (p.period_end or "", p.id)):
+            this_period = sum(line.this_payment_cents for line in pay_app.lines)
+            cash_flow.append({
+                "pay_app_id": pay_app.id,
+                "pay_app_number": pay_app.pay_app_number,
+                "contract_number": contract.contract_number,
+                "period_end": pay_app.period_end,
+                "this_period_cents": this_period,
+            })
+
+    cash_flow.sort(key=lambda p: (p["period_end"], p["contract_number"],
+                                  p["pay_app_number"]))
+    # Cumulative billed at each point = sum over SOV lines of the max
+    # billed_to_date seen up to and including that pay app. Because
+    # billed_to_date is cumulative per line, the final point equals the
+    # dashboard's billed_to_date_cents exactly.
+    contract_by_number = {c.contract_number: c for c in contracts}
+    per_line: dict[tuple[int, int], int] = {}
+    for point in cash_flow:
+        contract = contract_by_number[point["contract_number"]]
+        pay_app = next(p for p in contract.pay_apps
+                       if p.pay_app_number == point["pay_app_number"])
+        for pay_line in pay_app.lines:
+            key = (contract.id, pay_line.sov_line_id)
+            per_line[key] = max(per_line.get(key, 0),
+                                pay_line.billed_to_date_cents)
+        point["cumulative_billed_cents"] = sum(per_line.values())
+
+    return {
+        "project": _project_out(project),
+        "contract_value_cents": contract_value,
+        "billed_to_date_cents": billed_total,
+        "retainage_held_cents": retainage_held,
+        "cost_to_complete_cents": contract_value - billed_total,
+        "percent_billed": round(billed_total / contract_value * 100, 1)
+        if contract_value else 0.0,
+        "contracts": per_contract,
+        "cash_flow": cash_flow,
+    }
 
 
 @router.put("/projects/{project_id}")
@@ -565,7 +659,8 @@ def _audit_snapshot(pay_app: PayApp) -> tuple[ContractSnapshot, PayAppSnapshot]:
         PayAppLineSnapshot(line_number=line.sov_line.line_number,
                            budget_cents=line.sov_line.budget_cents,
                            completed_to_date_cents=line.billed_to_date_cents,
-                           stored_materials_cents=line.this_payment_cents)
+                           stored_materials_cents=line.this_payment_cents,
+                           includes_change_order=line.sov_line.includes_change_order)
         for line in pay_app.lines
     ]
     total = sum(line.completed_to_date_cents for line in lines)
@@ -594,7 +689,7 @@ def run_audit(pay_app_id: int, user=Depends(current_user),
     for f in findings:
         session.add(AuditFinding(pay_app_id=pay_app.id, code=f.rule,
                                  severity=f.severity, message=f.message,
-                                 detail=f.detail))
+                                 detail=f.detail, suggestion=f.suggestion))
     session.commit()
     return {"pay_app_id": pay_app.id, "findings": [f.to_dict() for f in findings]}
 
@@ -610,7 +705,7 @@ def list_findings(pay_app_id: int, user=Depends(current_user),
             .filter(AuditFinding.pay_app_id == pay_app.id)
             .order_by(AuditFinding.id).all())
     return [{"rule": r.code, "severity": r.severity, "message": r.message,
-             "detail": r.detail} for r in rows]
+             "detail": r.detail, "suggestion": r.suggestion} for r in rows]
 
 
 # --- lien waiver compliance tracker ---------------------------------------
@@ -957,7 +1052,7 @@ def run_waiver_audit(contract_id: int, user=Depends(current_user),
         ).delete()
         session.add(AuditFinding(pay_app_id=pay_app.id, code=f.rule,
                                  severity=f.severity, message=f.message,
-                                 detail=f.detail))
+                                 detail=f.detail, suggestion=f.suggestion))
         persisted += 1
     session.commit()
     return {"state": state, "findings": [f.to_dict() for f in findings],

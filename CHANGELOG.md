@@ -105,3 +105,4 @@
 - run #7: Pay application intake: CSV/XLSX import plus manual entry
 - run #8: Audit engine v1 — pure rules, findings API, SPA audit panel
 - run #8: Audit engine v1: arithmetic, overbilling and duplicate detection
+- run #9: Lien waiver compliance tracker
