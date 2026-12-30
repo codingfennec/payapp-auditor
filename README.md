@@ -23,6 +23,22 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
 
 - `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.1.0"}`
 
+## Database & migrations
+
+- Schema is managed by reversible SQL migrations in `backend/app/migrations.py`
+  (`schema_migrations` table tracks applied ids).
+- Money is stored as **integer cents** everywhere (`*_cents` columns) — never floats.
+- Foreign keys are enforced per connection (`PRAGMA foreign_keys=ON`).
+- `downgrade()` copies the DB file to `data/backups/` before dropping anything,
+  so a rollback is never destructive.
+- A fresh database is auto-seeded with a demo project: 3 subcontracts, SOV lines,
+  pay apps, change orders, and lien waivers — internally consistent by construction.
+
+```bash
+PYTHONPATH=backend .venv/bin/python -m app.seed        # seed demo data
+PYTHONPATH=backend .venv/bin/python -c "from app.db import engine; from app.migrations import downgrade; print(downgrade(engine, 'data/payapp.db'))"
+```
+
 ## Configuration (env only — nothing hardcoded)
 
 | Var | Purpose | Default |
