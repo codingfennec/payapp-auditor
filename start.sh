@@ -15,7 +15,8 @@ if [ -f "$ROOT/.env" ]; then
 fi
 
 API_PORT="${API_PORT:-8000}"
-UI_PORT="${UI_PORT:-5173}"
+# Honor the launcher's $PORT for the SPA (explicit UI_PORT still wins).
+UI_PORT="${UI_PORT:-${PORT:-5173}}"
 mkdir -p "$ROOT/data" "$ROOT/logs"
 
 # Backend venv

@@ -43,8 +43,11 @@ def _auth(token):
 # --- registration / login -------------------------------------------------
 
 def test_register_stores_argon2_hash_not_plaintext(client):
+    import uuid
+
+    email = f"newsub-{uuid.uuid4().hex[:10]}@payapp.demo"
     res = client.post("/api/auth/register", json={
-        "name": "New Sub", "email": "newsub@payapp.demo",
+        "name": "New Sub", "email": email,
         "password": "super-secret-123", "role": "subcontractor",
         "company": "New Sub LLC",
     })
@@ -54,7 +57,7 @@ def test_register_stores_argon2_hash_not_plaintext(client):
     from app.config import DB_PATH
     with sqlite3.connect(DB_PATH) as db:
         row = db.execute("SELECT password_hash FROM users WHERE email = ?",
-                         ("newsub@payapp.demo",)).fetchone()
+                         (email,)).fetchone()
     assert row is not None
     assert row[0].startswith("$argon2")
     assert "super-secret-123" not in row[0]
