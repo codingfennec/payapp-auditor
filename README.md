@@ -21,7 +21,24 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
 
 ## API
 
-- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.1.0"}`
+- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.2.0"}` (public)
+- `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
+- Protected (`Authorization: Bearer <token>`): `GET /api/projects`,
+  `GET /api/projects/{id}/contracts`, `GET /api/contracts/{id}`,
+  `GET /api/pay-apps`, `GET /api/pay-apps/{id}`
+
+## Auth & roles
+
+- Passwords are hashed with **argon2id** — never stored in plaintext.
+- Session tokens are HMAC-SHA256 signed with `SECRET_KEY` (env only), 12h
+  expiry; invalid/expired/tampered tokens are rejected with **401**.
+- Roles: `owner`, `pm`, `accountant`, `subcontractor`. Subcontractors see only
+  their own contracts and draws; touching another company's pay app returns
+  **403**. owner/pm/accountant see everything.
+
+Demo logins (password `demo-password-not-a-secret`):
+`owner@payapp.demo`, `pm@payapp.demo`, `accountant@payapp.demo`,
+`acme@payapp.demo`, `delta@payapp.demo`, `summit@payapp.demo`.
 
 ## Database & migrations
 
@@ -43,7 +60,7 @@ PYTHONPATH=backend .venv/bin/python -c "from app.db import engine; from app.migr
 
 | Var | Purpose | Default |
 | --- | --- | --- |
-| `SECRET_KEY` | App secret | generated random (dev) |
+| `SECRET_KEY` | Signs session tokens (HMAC) | generated random (dev) |
 | `DB_PATH` | SQLite file path | `data/payapp.db` |
 | `API_PORT` | API port | `8000` |
 | `UI_PORT` | SPA port | `5173` |

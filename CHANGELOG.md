@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1
+- Auth: register/login with argon2id password hashing (never plaintext).
+- HMAC-signed session tokens (env `SECRET_KEY`, 12h expiry); invalid/expired/
+  tampered tokens rejected with 401.
+- Role permissions: owner/pm/accountant see all contracts and draws;
+  subcontractors only their own (403 on another company's pay app).
+- Protected routes: `/api/projects`, `/api/contracts`, `/api/pay-apps`.
+- SPA: login/register screen, role-aware dashboard (pay apps, contracts,
+  projects tabs), responsive at 390px and desktop, zero console errors.
+- Tests: 23 pytest covering hash format, token rejection, and per-role
+  allowed/denied routes.
+
 ## 0.2.0
 - Core domain schema: users, projects, contracts, sov_lines, change_orders,
   pay_apps, pay_app_lines, lien_waivers, audit_findings, imports.
