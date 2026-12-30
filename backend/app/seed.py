@@ -86,7 +86,8 @@ def seed(engine: Engine) -> dict[str, int]:
         session.flush()  # assign PKs so FK columns can reference ids
 
         project = Project(name="Riverside Mixed-Use Development",
-                          owner_name="City of Riverside", budget_cents=250_000_00)
+                          owner_name="City of Riverside", budget_cents=250_000_00,
+                          state="CA")
         session.add(project)
 
         import_record = Import(filename="riverside_pay_apps.csv", format="csv",
@@ -123,9 +124,14 @@ def seed(engine: Engine) -> dict[str, int]:
                 counts["change_orders"] += 1
 
             fractions = PAY_APP_FRACTIONS[idx]
+            # SUB-300's only pay app is the final draw and intentionally lacks
+            # its unconditional waiver — the demo dataset shows a live
+            # high-severity waiver finding in the UI.
+            is_final = number == "SUB-300"
             pay_app = PayApp(contract=contract, pay_app_number="PA-001",
                              period_start="2026-11-01", period_end="2026-11-30",
-                             status="imported", import_record=import_record)
+                             status="imported", is_final=is_final,
+                             import_record=import_record)
             session.add(pay_app)
             counts["pay_apps"] += 1
             if first_pay_app_id is None:
@@ -139,10 +145,13 @@ def seed(engine: Engine) -> dict[str, int]:
                                        this_payment_cents=this_payment))
                 counts["pay_app_lines"] += 1
 
-            session.add(LienWaiver(contract=contract, pay_app=pay_app,
-                                   waiver_type="unconditional", state="CA",
-                                   amount_cents=_cents(original, 0.10), received=True,
-                                   executed_date="2026-10-28"))
+            if not is_final:
+                # Final draws intentionally lack the unconditional waiver on
+                # SUB-300 so the tracker flags a live high-severity finding.
+                session.add(LienWaiver(contract=contract, pay_app=pay_app,
+                                       waiver_type="unconditional", state="CA",
+                                       amount_cents=_cents(original, 0.10), received=True,
+                                       executed_date="2026-10-28"))
             session.add(LienWaiver(contract=contract, pay_app=pay_app,
                                    waiver_type="conditional", state="CA",
                                    amount_cents=sum(_cents(s[1], f) for s, f in zip(sov, fractions)),

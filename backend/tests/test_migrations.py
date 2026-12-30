@@ -42,14 +42,33 @@ def engine(tmp_path, monkeypatch):
 
 def test_upgrade_creates_all_tables(engine):
     applied = migrations.upgrade(engine)
-    assert applied == ["0001_initial"]
+    assert applied == ["0001_initial", "0002_waiver_rules"]
     assert EXPECTED_TABLES <= set(inspect(engine).get_table_names())
 
 
 def test_upgrade_is_idempotent(engine):
     migrations.upgrade(engine)
     assert migrations.upgrade(engine) == []
-    assert migrations.applied_ids(engine) == ["0001_initial"]
+    assert migrations.applied_ids(engine) == ["0001_initial", "0002_waiver_rules"]
+
+
+def test_migration_0002_is_reversible_and_preserves_data(engine):
+    migrations.upgrade(engine)
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO users (name, email, password_hash) "
+                          "VALUES ('x', 'x@x.dev', 'h')"))
+        conn.execute(text("INSERT INTO projects (name, state) VALUES ('p', 'TX')"))
+    # roll back only 0002: projects/state column disappears, data preserved via backup
+    reverted = migrations.downgrade(engine, db_path=engine.db_path)
+    assert reverted == ["0002_waiver_rules"]
+    with engine.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(projects)"))}
+    assert "state" not in cols
+    # re-upgrade restores the column
+    migrations.upgrade(engine)
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT state FROM projects WHERE name = 'p'")).all()
+    assert row == [("",)]  # new column defaults, existing row preserved
 
 
 def test_downgrade_backs_up_then_drops(engine):
@@ -57,6 +76,8 @@ def test_downgrade_backs_up_then_drops(engine):
     with engine.begin() as conn:
         conn.execute(text("INSERT INTO users (name, email, password_hash) "
                           "VALUES ('x', 'x@x.dev', 'h')"))
+    reverted = migrations.downgrade(engine, db_path=engine.db_path)
+    assert reverted == ["0002_waiver_rules"]
     reverted = migrations.downgrade(engine, db_path=engine.db_path)
     assert reverted == ["0001_initial"]
     assert set(inspect(engine).get_table_names()) == {"schema_migrations"}
@@ -71,7 +92,8 @@ def test_downgrade_backs_up_then_drops(engine):
 
 def test_downgrade_twice_is_safe(engine):
     migrations.upgrade(engine)
-    migrations.downgrade(engine)
+    assert migrations.downgrade(engine) == ["0002_waiver_rules"]
+    assert migrations.downgrade(engine) == ["0001_initial"]
     assert migrations.downgrade(engine) == []
 
 
@@ -131,12 +153,14 @@ def test_seed_produces_coherent_dataset(engine):
         )).all()
         assert types == [("integer", "integer", "integer")]
 
-        # every pay app has both conditional and unconditional waivers received
+        # every pay app has a received conditional waiver; the two non-final
+        # contracts also have unconditional (SUB-300's final draw intentionally
+        # lacks one so the tracker demo flags it)
         waivers = conn.execute(text(
             "SELECT waiver_type FROM lien_waivers WHERE received = 1 "
             "GROUP BY pay_app_id, waiver_type"
         )).all()
-        assert len(waivers) == 6
+        assert len(waivers) == 5
 
         # each of the 3 subs is a distinct user with an argon2 (never plaintext) hash
         subs = conn.execute(text("SELECT password_hash FROM users WHERE role = 'subcontractor'")).all()

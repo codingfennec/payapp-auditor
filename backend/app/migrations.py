@@ -161,6 +161,24 @@ DROP TABLE IF EXISTS app_meta;
 
 MIGRATIONS: list[Migration] = [Migration("0001_initial", M0001_UP, M0001_DOWN)]
 
+# 0002: lien waiver compliance — project state (drives state rules), final-pay
+# app flag (drives the high-severity unconditional-waiver rule), and waiver
+# scope (partial vs final) on each waiver row.
+M0002_UP = """
+ALTER TABLE projects ADD COLUMN state TEXT NOT NULL DEFAULT '';
+ALTER TABLE pay_apps ADD COLUMN is_final INTEGER NOT NULL DEFAULT 0 CHECK (is_final IN (0, 1));
+ALTER TABLE lien_waivers ADD COLUMN scope TEXT NOT NULL DEFAULT 'partial'
+    CHECK (scope IN ('partial', 'final'));
+"""
+
+M0002_DOWN = """
+ALTER TABLE lien_waivers DROP COLUMN scope;
+ALTER TABLE pay_apps DROP COLUMN is_final;
+ALTER TABLE projects DROP COLUMN state;
+"""
+
+MIGRATIONS.append(Migration("0002_waiver_rules", M0002_UP, M0002_DOWN))
+
 BACKUP_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "backups"
 
 

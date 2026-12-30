@@ -28,8 +28,27 @@ from .audit import (
 from .auth import current_user
 from .db import get_session
 from .importer import ImportError_, parse_file
-from .models import AuditFinding, ChangeOrder, Contract, Import, PayApp, PayAppLine, Project, SovLine
+from .models import (
+    AppMeta,
+    AuditFinding,
+    ChangeOrder,
+    Contract,
+    Import,
+    LienWaiver,
+    PayApp,
+    PayAppLine,
+    Project,
+    SovLine,
+)
 from .security import FULL_ACCESS_ROLES
+from .waivers import (
+    CONDITIONAL,
+    UNCONDITIONAL,
+    PaymentSnapshot,
+    all_rules,
+    apply_overrides,
+    audit_waivers,
+)
 
 router = APIRouter(prefix="/api", tags=["domain"])
 
@@ -72,6 +91,7 @@ class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     owner_name: str = Field(default="", max_length=200)
     budget_cents: int = Field(default=0, ge=0)
+    state: str = Field(default="", max_length=64)
     status: str = Field(default="active", max_length=32)
 
 
@@ -95,7 +115,8 @@ def _require_full_access(user) -> None:
 
 def _project_out(project: Project) -> dict:
     return {"id": project.id, "name": project.name, "owner_name": project.owner_name,
-            "budget_cents": project.budget_cents, "status": project.status}
+            "budget_cents": project.budget_cents, "state": project.state,
+            "status": project.status}
 
 
 def _assert_contract_access(user, contract: Contract) -> None:
@@ -127,7 +148,13 @@ def _pay_app_out(pay_app: PayApp) -> dict:
         "period_start": pay_app.period_start,
         "period_end": pay_app.period_end,
         "status": pay_app.status,
+        "is_final": pay_app.is_final,
         "company": pay_app.contract.user.company if pay_app.contract and pay_app.contract.user else "",
+        "waivers": [
+            {"waiver_type": w.waiver_type, "scope": w.scope, "received": w.received,
+             "amount_cents": w.amount_cents, "executed_date": w.executed_date}
+            for w in pay_app.lien_waivers
+        ],
         "lines": [
             {"line_number": line.sov_line.line_number,
              "description": line.sov_line.description,
@@ -375,6 +402,7 @@ class PayAppIn(BaseModel):
     pay_app_number: str = Field(min_length=1, max_length=64)
     period_start: str = Field(default="", max_length=32)
     period_end: str = Field(default="", max_length=32)
+    is_final: bool = False
     lines: list[PayAppLineIn] = Field(default_factory=list)
 
 
@@ -395,11 +423,13 @@ def _upsert_pay_app(session: Session, contract: Contract, body: PayAppIn,
     if created:
         pay_app = PayApp(contract_id=contract.id, pay_app_number=body.pay_app_number,
                          period_start=body.period_start, period_end=body.period_end,
-                         import_id=import_id)
+                         is_final=body.is_final, import_id=import_id)
         session.add(pay_app)
         session.flush()
     elif import_id is not None:
         pay_app.import_id = import_id
+    if created or body.is_final:
+        pay_app.is_final = body.is_final
 
     sov_by_number = {line.line_number: line.id for line in contract.sov_lines}
     seen: set[int] = set()
@@ -581,3 +611,354 @@ def list_findings(pay_app_id: int, user=Depends(current_user),
             .order_by(AuditFinding.id).all())
     return [{"rule": r.code, "severity": r.severity, "message": r.message,
              "detail": r.detail} for r in rows]
+
+
+# --- lien waiver compliance tracker ---------------------------------------
+#
+# Waivers are tracked per payment: conditional/unconditional x partial/final,
+# linked to a pay app, with missing waivers flagged against configurable
+# per-state rules (see app/waivers.py). Rule overrides live in app_meta as
+# JSON so they survive restarts without a schema change.
+
+RULES_OVERRIDE_KEY = "waiver_rule_overrides"
+
+
+def _rule_overrides(session: Session) -> dict:
+    import json
+
+    meta = session.query(AppMeta).filter_by(key=RULES_OVERRIDE_KEY).one_or_none()
+    if meta is None:
+        return {}
+    try:
+        data = json.loads(meta.value)
+    except (ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _waiver_out(w: LienWaiver) -> dict:
+    return {
+        "id": w.id,
+        "contract_id": w.contract_id,
+        "pay_app_id": w.pay_app_id,
+        "pay_app_number": w.pay_app.pay_app_number if w.pay_app else "",
+        "waiver_type": w.waiver_type,
+        "scope": w.scope,
+        "state": w.state,
+        "amount_cents": w.amount_cents,
+        "received": w.received,
+        "executed_date": w.executed_date,
+    }
+
+
+class LienWaiverIn(BaseModel):
+    pay_app_number: str = Field(min_length=1, max_length=64)
+    waiver_type: str = Field(pattern="^(conditional|unconditional)$")
+    scope: str = Field(default="partial", pattern="^(partial|final)$")
+    amount_cents: int = Field(default=0, ge=0)
+    received: bool = False
+    executed_date: str = Field(default="", max_length=32)
+
+
+def _upsert_waiver(session: Session, contract: Contract, body: LienWaiverIn) -> LienWaiver:
+    """Idempotent: one waiver row per (pay app, waiver type, scope)."""
+    pay_app = session.query(PayApp).filter(
+        PayApp.contract_id == contract.id,
+        PayApp.pay_app_number == body.pay_app_number,
+    ).one_or_none()
+    if pay_app is None:
+        raise HTTPException(status_code=422,
+                            detail=f"unknown pay app {body.pay_app_number}")
+    waiver = session.query(LienWaiver).filter(
+        LienWaiver.contract_id == contract.id,
+        LienWaiver.pay_app_id == pay_app.id,
+        LienWaiver.waiver_type == body.waiver_type,
+        LienWaiver.scope == body.scope,
+    ).one_or_none()
+    if waiver is None:
+        waiver = LienWaiver(contract_id=contract.id, pay_app_id=pay_app.id)
+        session.add(waiver)
+    waiver.waiver_type = body.waiver_type
+    waiver.scope = body.scope
+    waiver.state = contract.project.state if contract.project else ""
+    waiver.amount_cents = body.amount_cents
+    waiver.received = body.received
+    waiver.executed_date = body.executed_date
+    session.commit()
+    return waiver
+
+
+@router.get("/contracts/{contract_id}/lien-waivers")
+def list_lien_waivers(contract_id: int, user=Depends(current_user),
+                      session: Session = Depends(get_session)) -> list:
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    _assert_contract_access(user, contract)
+    rows = (session.query(LienWaiver)
+            .filter(LienWaiver.contract_id == contract.id)
+            .order_by(LienWaiver.id).all())
+    return [_waiver_out(w) for w in rows]
+
+
+@router.post("/contracts/{contract_id}/lien-waivers", status_code=201)
+def create_lien_waiver(contract_id: int, body: LienWaiverIn,
+                       user=Depends(current_user),
+                       session: Session = Depends(get_session)) -> dict:
+    _require_full_access(user)
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    return _waiver_out(_upsert_waiver(session, contract, body))
+
+
+@router.put("/lien-waivers/{waiver_id}")
+def update_lien_waiver(waiver_id: int, body: LienWaiverIn,
+                       user=Depends(current_user),
+                       session: Session = Depends(get_session)) -> dict:
+    _require_full_access(user)
+    waiver = session.get(LienWaiver, waiver_id)
+    if waiver is None:
+        raise HTTPException(status_code=404, detail="Waiver not found")
+    return _waiver_out(_upsert_waiver(session, waiver.contract, body))
+
+
+@router.delete("/lien-waivers/{waiver_id}", status_code=204)
+def delete_lien_waiver(waiver_id: int, user=Depends(current_user),
+                       session: Session = Depends(get_session)) -> None:
+    _require_full_access(user)
+    waiver = session.get(LienWaiver, waiver_id)
+    if waiver is None:
+        raise HTTPException(status_code=404, detail="Waiver not found")
+    session.delete(waiver)
+    session.commit()
+
+
+# --- waiver CSV import -----------------------------------------------------
+#
+# Columns (case-insensitive): pay_app_number, waiver_type, scope, amount,
+# received, executed_date. Idempotent by (pay app, waiver type, scope);
+# unknown pay apps and malformed rows are reported per row and never abort.
+
+WAIVER_CSV_COLUMNS = ("pay_app_number", "waiver_type", "scope",
+                      "amount", "received", "executed_date")
+
+
+def _parse_bool(text: str) -> bool | None:
+    value = text.strip().lower()
+    if value in ("1", "true", "yes", "y", "received"):
+        return True
+    if value in ("0", "false", "no", "n", ""):
+        return False
+    return None
+
+
+def parse_waiver_csv(data: bytes) -> tuple[list[dict], list[dict]]:
+    """Parse a waiver CSV into (valid_rows, row_errors). Never raises on rows."""
+    import csv
+    import io
+
+    from .importer import ImportError_, _cents
+
+    text = data.decode("utf-8-sig")
+    reader = csv.reader(io.StringIO(text))
+    try:
+        header = next(reader)
+    except StopIteration:
+        raise ImportError_("file is empty")
+    names = [str(h).strip().lower() for h in header]
+    index = {name: i for i, name in enumerate(names)}
+    missing = [c for c in WAIVER_CSV_COLUMNS if c not in index]
+    if missing:
+        raise ImportError_(f"missing required columns: {', '.join(missing)}")
+
+    def cell(row, name) -> str:
+        i = index.get(name)
+        if i is None or i >= len(row) or row[i] is None:
+            return ""
+        return str(row[i]).strip()
+
+    valid: list[dict] = []
+    errors: list[dict] = []
+    for offset, row in enumerate(reader):
+        if not any(str(c).strip() for c in row):
+            continue
+        row_no = offset + 2
+        row_errors: list[str] = []
+        number = cell(row, "pay_app_number")
+        if not number:
+            row_errors.append("missing pay_app_number")
+        waiver_type = cell(row, "waiver_type").lower()
+        if waiver_type not in (CONDITIONAL, UNCONDITIONAL):
+            row_errors.append(f"invalid waiver_type: {cell(row, 'waiver_type')!r}")
+        scope = cell(row, "scope").lower() or "partial"
+        if scope not in ("partial", "final"):
+            row_errors.append(f"invalid scope: {scope!r}")
+        amount_raw = cell(row, "amount")
+        amount_cents = 0
+        if amount_raw:
+            try:
+                amount_cents = _cents(amount_raw)
+            except ValueError as exc:
+                row_errors.append(str(exc))
+        received = _parse_bool(cell(row, "received"))
+        if received is None:
+            row_errors.append(f"invalid received: {cell(row, 'received')!r}")
+        if row_errors:
+            errors.append({"row": row_no, "errors": row_errors})
+            continue
+        valid.append({"pay_app_number": number, "waiver_type": waiver_type,
+                      "scope": scope, "amount_cents": amount_cents,
+                      "received": bool(received),
+                      "executed_date": cell(row, "executed_date")})
+    return valid, errors
+
+
+@router.post("/contracts/{contract_id}/lien-waivers/import", status_code=201)
+def import_lien_waivers(contract_id: int, file: UploadFile = File(...),
+                        user=Depends(current_user),
+                        session: Session = Depends(get_session)) -> dict:
+    """Idempotent CSV import of waivers, linked to pay apps by number."""
+    _require_full_access(user)
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    try:
+        valid, errors = parse_waiver_csv(file.file.read())
+    except ImportError_ as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    known = {p.pay_app_number for p in contract.pay_apps}
+    kept: list[dict] = []
+    for row in valid:
+        if row["pay_app_number"] not in known:
+            errors.append({"row": -1, "pay_app_number": row["pay_app_number"],
+                           "errors": [f"unknown pay app {row['pay_app_number']}"]})
+        else:
+            kept.append(row)
+    for row in kept:
+        _upsert_waiver(session, contract, LienWaiverIn(**row))
+    return {"imported": len(kept), "errors": errors, "error_count": len(errors)}
+
+
+# --- waiver rules (configurable) and waiver audit --------------------------
+
+@router.get("/waiver-rules")
+def list_waiver_rules(user=Depends(current_user),
+                      session: Session = Depends(get_session)) -> dict:
+    """All known state rules (base + configured overrides)."""
+    overrides = apply_overrides(_rule_overrides(session))
+    return {code: rule.to_dict() for code, rule in all_rules(overrides).items()}
+
+
+class WaiverRuleIn(BaseModel):
+    name: str = Field(default="", max_length=200)
+    conditional_waiver_required: bool = True
+    unconditional_final_waiver_required: bool = True
+    preliminary_notice_required: bool = False
+    notes: str = Field(default="", max_length=400)
+
+
+@router.put("/waiver-rules/{state}")
+def set_waiver_rule(state: str, body: WaiverRuleIn,
+                    user=Depends(current_user),
+                    session: Session = Depends(get_session)) -> dict:
+    """Configure (or override) the rule for one state, persisted in app_meta."""
+    _require_full_access(user)
+    import json
+
+    code = state.strip().upper()
+    if not code:
+        raise HTTPException(status_code=422, detail="state code is required")
+    overrides = _rule_overrides(session)
+    overrides[code] = body.model_dump()
+    meta = session.query(AppMeta).filter_by(key=RULES_OVERRIDE_KEY).one_or_none()
+    if meta is None:
+        meta = AppMeta(key=RULES_OVERRIDE_KEY, value=json.dumps(overrides))
+        session.add(meta)
+    else:
+        meta.value = json.dumps(overrides)
+    session.commit()
+    return body.model_dump()
+
+
+def _waiver_payments(contract: Contract) -> list[PaymentSnapshot]:
+    """Build payment snapshots with each pay app's waivers attached."""
+    payments: list[PaymentSnapshot] = []
+    for pay_app in sorted(contract.pay_apps, key=lambda p: p.id):
+        amount = sum(line.this_payment_cents for line in pay_app.lines)
+        waivers = [{"waiver_type": w.waiver_type, "received": w.received,
+                    "amount_cents": w.amount_cents}
+                   for w in pay_app.lien_waivers]
+        payments.append(PaymentSnapshot(pay_app_number=pay_app.pay_app_number,
+                                        is_final=pay_app.is_final,
+                                        amount_cents=amount, waivers=waivers))
+    return payments
+
+
+@router.get("/contracts/{contract_id}/waiver-status")
+def waiver_status(contract_id: int, user=Depends(current_user),
+                  session: Session = Depends(get_session)) -> dict:
+    """Per-payment waiver status plus findings against the project's state rule."""
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    _assert_contract_access(user, contract)
+    overrides = apply_overrides(_rule_overrides(session))
+    state = contract.project.state if contract.project else ""
+    from .waivers import get_rule
+
+    payments = _waiver_payments(contract)
+    findings = audit_waivers(state, payments, overrides)
+    return {
+        "state": state,
+        "rule": get_rule(state, overrides).to_dict(),
+        "payments": [
+            {"pay_app_number": p.pay_app_number, "is_final": p.is_final,
+             "amount_cents": p.amount_cents,
+             "conditional_received": p.has_received(CONDITIONAL),
+             "unconditional_received": p.has_received(UNCONDITIONAL)}
+            for p in payments
+        ],
+        "findings": [f.to_dict() for f in findings],
+    }
+
+
+@router.post("/contracts/{contract_id}/waiver-audit")
+def run_waiver_audit(contract_id: int, user=Depends(current_user),
+                     session: Session = Depends(get_session)) -> dict:
+    """Run waiver rules and persist findings onto the affected pay apps.
+
+    Findings are stored per pay app (matched by number) so the existing
+    findings UI shows them alongside draw findings.
+    """
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    _assert_contract_access(user, contract)
+    overrides = apply_overrides(_rule_overrides(session))
+    state = contract.project.state if contract.project else ""
+    payments = _waiver_payments(contract)
+    findings = audit_waivers(state, payments, overrides)
+
+    by_number = {p.pay_app_number: p for p in contract.pay_apps}
+    persisted = 0
+    for f in findings:
+        number = f.message.split(":", 1)[0].strip()
+        pay_app = by_number.get(number)
+        if pay_app is None:
+            continue
+        # Replace only waiver-code findings for this pay app, keeping draw findings.
+        waiver_codes = ("WAIVER_MISSING_CONDITIONAL",
+                        "WAIVER_MISSING_UNCONDITIONAL_FINAL", "WAIVER_AMOUNT_SHORT")
+        session.query(AuditFinding).filter(
+            AuditFinding.pay_app_id == pay_app.id,
+            AuditFinding.code.in_(waiver_codes),
+        ).delete()
+        session.add(AuditFinding(pay_app_id=pay_app.id, code=f.rule,
+                                 severity=f.severity, message=f.message,
+                                 detail=f.detail))
+        persisted += 1
+    session.commit()
+    return {"state": state, "findings": [f.to_dict() for f in findings],
+            "persisted": persisted}

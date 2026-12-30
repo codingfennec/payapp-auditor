@@ -54,6 +54,7 @@ class Project(Base):
     name: Mapped[str] = mapped_column(String(200))
     owner_name: Mapped[str] = mapped_column(String(200), default="")
     budget_cents: Mapped[int] = mapped_column(Integer, default=0)
+    state: Mapped[str] = mapped_column(String(64), default="")
     status: Mapped[str] = mapped_column(String(32), default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
@@ -141,11 +142,15 @@ class PayApp(Base):
     period_start: Mapped[str] = mapped_column(String(32), default="")
     period_end: Mapped[str] = mapped_column(String(32), default="")
     status: Mapped[str] = mapped_column(String(32), default="imported")
+    is_final: Mapped[bool] = mapped_column(Boolean, default=False)
     import_id: Mapped[int | None] = mapped_column(ForeignKey("imports.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
     contract: Mapped[Contract] = relationship(back_populates="pay_apps")
     import_record: Mapped[Import | None] = relationship()
+    lien_waivers: Mapped[list["LienWaiver"]] = relationship(
+        back_populates="pay_app", cascade="all, delete-orphan"
+    )
     lines: Mapped[list["PayAppLine"]] = relationship(
         back_populates="pay_app", cascade="all, delete-orphan"
     )
@@ -175,6 +180,7 @@ class LienWaiver(Base):
     contract_id: Mapped[int] = mapped_column(ForeignKey("contracts.id", ondelete="CASCADE"))
     pay_app_id: Mapped[int | None] = mapped_column(ForeignKey("pay_apps.id", ondelete="CASCADE"))
     waiver_type: Mapped[str] = mapped_column(String(32))
+    scope: Mapped[str] = mapped_column(String(16), default="partial")
     state: Mapped[str] = mapped_column(String(64), default="")
     amount_cents: Mapped[int] = mapped_column(Integer, default=0)
     received: Mapped[bool] = mapped_column(Boolean, default=False)
