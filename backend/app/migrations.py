@@ -196,6 +196,53 @@ ALTER TABLE audit_findings DROP COLUMN suggestion;
 
 MIGRATIONS.append(Migration("0003_audit_report", M0003_UP, M0003_DOWN))
 
+# 0004: change orders and cost-to-complete forecasting.
+# - change_orders rebuilt without the amount >= 0 CHECK so credits (negative
+#   COs) are legal; existing rows are preserved by copy.
+# - contracts.remaining_estimate_cents: the estimator's "work remaining"
+#   figure that feeds the EAC forecast (billed + committed + remaining).
+# Downgrade restores the CHECK; a downgrade with negative CO rows present
+# would fail, so the file is backed up to data/backups/ first (as always).
+M0004_UP = """
+CREATE TABLE change_orders_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contract_id INTEGER NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+    co_number TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    amount_cents INTEGER NOT NULL,
+    approved INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (contract_id, co_number)
+);
+INSERT INTO change_orders_new (id, contract_id, co_number, description, amount_cents, approved, created_at)
+    SELECT id, contract_id, co_number, description, amount_cents, approved, created_at FROM change_orders;
+DROP TABLE change_orders;
+ALTER TABLE change_orders_new RENAME TO change_orders;
+CREATE INDEX idx_change_orders_contract ON change_orders(contract_id);
+ALTER TABLE contracts ADD COLUMN remaining_estimate_cents INTEGER NOT NULL DEFAULT 0 CHECK (remaining_estimate_cents >= 0);
+"""
+
+M0004_DOWN = """
+DROP INDEX IF EXISTS idx_change_orders_contract;
+ALTER TABLE contracts DROP COLUMN remaining_estimate_cents;
+CREATE TABLE change_orders_old (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contract_id INTEGER NOT NULL REFERENCES contracts(id) ON DELETE CASCADE,
+    co_number TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    amount_cents INTEGER NOT NULL CHECK (amount_cents >= 0),
+    approved INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (contract_id, co_number)
+);
+INSERT INTO change_orders_old (id, contract_id, co_number, description, amount_cents, approved, created_at)
+    SELECT id, contract_id, co_number, description, amount_cents, approved, created_at FROM change_orders;
+DROP TABLE change_orders;
+ALTER TABLE change_orders_old RENAME TO change_orders;
+"""
+
+MIGRATIONS.append(Migration("0004_change_orders_forecast", M0004_UP, M0004_DOWN))
+
 BACKUP_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "backups"
 
 

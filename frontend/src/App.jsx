@@ -433,6 +433,121 @@ function WaiverPanel({ token, contractId, canEdit, onNotice }) {
   )
 }
 
+/** Change orders + EAC forecast panel with variance badge. */
+function ChangeOrderPanel({ token, contractId, canEdit, onNotice }) {
+  const [data, setData] = useState(null)
+  const [forecast, setForecast] = useState(null)
+  const [form, setForm] = useState({ co_number: '', description: '', amount: '', approved: true })
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(() => {
+    Promise.all([
+      api(`/api/contracts/${contractId}/change-orders`, token),
+      api(`/api/contracts/${contractId}/forecast`, token),
+    ]).then(([cos, fc]) => { setData(cos); setForecast(fc) })
+      .catch((e) => onNotice(e.message))
+  }, [token, contractId, onNotice])
+  useEffect(() => { load() }, [load])
+
+  async function addCO(e) {
+    e.preventDefault()
+    const amount = dollarsToCents(form.amount)
+    if (amount === null) { onNotice('Amount must be a dollar value (negative = credit).'); return }
+    setBusy(true)
+    try {
+      await api(`/api/contracts/${contractId}/change-orders`, token, {
+        method: 'POST',
+        body: JSON.stringify({ co_number: form.co_number, description: form.description,
+          amount_cents: amount, approved: form.approved }),
+      })
+      setForm({ co_number: '', description: '', amount: '', approved: true })
+      load()
+    } catch (err) { onNotice(err.message) } finally { setBusy(false) }
+  }
+
+  async function toggleApproved(co) {
+    setBusy(true)
+    try {
+      await api(`/api/change-orders/${co.id}/approve?approved=${!co.approved}`, token, { method: 'POST' })
+      load()
+    } catch (err) { onNotice(err.message) } finally { setBusy(false) }
+  }
+
+  async function removeCO(co) {
+    setBusy(true)
+    try {
+      await api(`/api/change-orders/${co.id}`, token, { method: 'DELETE' })
+      load()
+    } catch (err) { onNotice(err.message) } finally { setBusy(false) }
+  }
+
+  return (
+    <section className="import-panel">
+      <h3>Change orders &amp; forecast</h3>
+      {!data || !forecast ? <p>Loading…</p> : (
+        <>
+          <div className="stat-grid">
+            <div className="stat"><span className="muted">Billed to date</span><strong>{cents(forecast.billed_to_date_cents)}</strong></div>
+            <div className="stat"><span className="muted">Committed (approved COs)</span><strong>{cents(forecast.committed_cents)}</strong></div>
+            <div className="stat"><span className="muted">Remaining estimate</span><strong>{cents(forecast.remaining_estimate_cents)}</strong></div>
+            <div className="stat"><span className="muted">EAC forecast</span><strong>{cents(forecast.eac_cents)}</strong></div>
+            <div className="stat">
+              <span className="muted">Variance vs contract value</span>
+              <strong className={forecast.over_budget ? 'error' : 'ok'}>{cents(forecast.variance_cents)}</strong>
+            </div>
+          </div>
+          <p>
+            <span className={`badge ${forecast.over_budget ? 'error' : 'ok'}`}>
+              {forecast.over_budget
+                ? `Over budget by ${cents(forecast.variance_cents)}`
+                : 'Within budget'}
+            </span>
+            {forecast.unapproved_cents > 0 && (
+              <span className="badge warn"> {cents(forecast.unapproved_cents)} pending approval</span>
+            )}
+          </p>
+          <ul className="sov-lines">
+            {data.change_orders.length === 0 && <li className="sov-row muted">No change orders yet.</li>}
+            {data.change_orders.map((co) => (
+              <li key={co.id} className="sov-row">
+                <div className="sov-main">
+                  <span className="sov-num">{co.co_number}</span>
+                  <span className="sov-desc">{co.description || '—'}</span>
+                </div>
+                <div className="sov-side">
+                  <strong className={co.amount_cents < 0 ? 'ok' : ''}>
+                    {co.amount_cents < 0 ? `credit ${cents(-co.amount_cents)}` : cents(co.amount_cents)}
+                  </strong>
+                  <span className={`badge ${co.approved ? 'ok' : 'warn'}`}>
+                    {co.approved ? 'approved' : 'pending'}
+                  </span>
+                  {canEdit && (
+                    <span className="sov-actions">
+                      <button className="btn small" disabled={busy} onClick={() => toggleApproved(co)}>
+                        {co.approved ? 'Unapprove' : 'Approve'}
+                      </button>
+                      <button className="btn small" disabled={busy} onClick={() => removeCO(co)}>Delete</button>
+                    </span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {canEdit && (
+            <form className="sov-form" onSubmit={addCO}>
+              <label>CO # <input required maxLength={64} value={form.co_number} onChange={(e) => setForm({ ...form, co_number: e.target.value })} /></label>
+              <label className="grow">Description <input maxLength={400} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
+              <label>Amount $ (negative = credit) <input required inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="0.00" /></label>
+              <label className="check"><input type="checkbox" checked={form.approved} onChange={(e) => setForm({ ...form, approved: e.target.checked })} /> Approved</label>
+              <button className="btn primary" disabled={busy}>{busy ? '…' : 'Add CO'}</button>
+            </form>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 function ContractDetail({ token, contractId, canEdit, onNotice, onBack }) {
   const [contract, setContract] = useState(null)
   useEffect(() => {
@@ -446,9 +561,11 @@ function ContractDetail({ token, contractId, canEdit, onNotice, onBack }) {
       <dl className="kv">
         <dt>Subcontractor</dt><dd>{contract.sub_name} · {contract.company}</dd>
         <dt>Original amount</dt><dd>{cents(contract.original_amount_cents)}</dd>
+        <dt>Remaining estimate</dt><dd>{cents(contract.remaining_estimate_cents)}</dd>
         <dt>Retainage</dt><dd>{contract.retainage_pct}%</dd>
         <dt>Status</dt><dd>{contract.status}</dd>
       </dl>
+      <ChangeOrderPanel token={token} contractId={contractId} canEdit={canEdit} onNotice={onNotice} />
       <SovEditor token={token} contractId={contractId} canEdit={canEdit} onNotice={onNotice} />
       <ImportPanel token={token} contractId={contractId} canEdit={canEdit} onNotice={onNotice} onImported={() => {}} />
       <WaiverPanel token={token} contractId={contractId} canEdit={canEdit} onNotice={onNotice} />
@@ -586,6 +703,11 @@ function ProjectDashboard({ token, projectId, onNotice }) {
             <span className="muted">retainage {c.retainage_pct}%</span>
             <span>billed {cents(c.billed_to_date_cents)}</span>
             <strong>{cents(c.cost_to_complete_cents)} to go</strong>
+            <span className={`badge ${c.over_budget ? 'error' : 'ok'}`}>
+              {c.over_budget
+                ? `over budget ${cents(c.variance_cents)}`
+                : `within budget${c.variance_cents !== 0 ? ` (${cents(c.variance_cents)})` : ''}`}
+            </span>
           </li>
         ))}
       </ul>

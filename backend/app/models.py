@@ -72,6 +72,7 @@ class Contract(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
     contract_number: Mapped[str] = mapped_column(String(64))
     original_amount_cents: Mapped[int] = mapped_column(Integer, default=0)
+    remaining_estimate_cents: Mapped[int] = mapped_column(Integer, default=0)
     retainage_pct: Mapped[float] = mapped_column(Float, default=0.0)
     status: Mapped[str] = mapped_column(String(32), default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)

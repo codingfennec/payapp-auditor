@@ -122,6 +122,15 @@ def seed(engine: Engine) -> dict[str, int]:
                                  description="Rooftop unit relocation", amount_cents=5_000_00, approved=True)
                 session.add(co)
                 counts["change_orders"] += 1
+                # Unapproved CO: tracked but excluded from contract value and
+                # the forecast until approved (demo of the pending bucket).
+                pending = ChangeOrder(contract=contract, co_number="CO-002",
+                                      description="Extra controls wiring (pending approval)",
+                                      amount_cents=1_500_00, approved=False)
+                session.add(pending)
+                counts["change_orders"] += 1
+                # Estimator's remaining-work figure feeds the EAC forecast.
+                contract.remaining_estimate_cents = 300_000
 
             fractions = PAY_APP_FRACTIONS[idx]
             # SUB-300's only pay app is the final draw and intentionally lacks

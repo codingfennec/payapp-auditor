@@ -27,6 +27,7 @@ from .audit import (
 )
 from .auth import current_user
 from .db import get_session
+from .forecast import billed_to_date, co_totals, forecast
 from .importer import ImportError_, parse_file
 from .models import (
     AppMeta,
@@ -98,6 +99,7 @@ class ProjectIn(BaseModel):
 class ContractIn(BaseModel):
     contract_number: str = Field(min_length=1, max_length=64)
     original_amount_cents: int = Field(ge=0)
+    remaining_estimate_cents: int = Field(default=0, ge=0)
     retainage_pct: float = Field(default=0.0, ge=0.0, le=20.0)
     status: str = Field(default="active", max_length=32)
 
@@ -133,6 +135,7 @@ def _contract_out(contract: Contract) -> dict:
         "project_id": contract.project_id,
         "contract_number": contract.contract_number,
         "original_amount_cents": contract.original_amount_cents,
+        "remaining_estimate_cents": contract.remaining_estimate_cents,
         "retainage_pct": contract.retainage_pct,
         "status": contract.status,
         "company": contract.user.company if contract.user else "",
@@ -225,16 +228,14 @@ def project_dashboard(project_id: int, user=Depends(current_user),
     for contract in sorted(contracts, key=lambda c: c.id):
         totals = contract_totals(session, contract)
         # Cumulative billed per SOV line: latest (max) billed_to_date wins.
-        billed_by_line: dict[int, int] = {}
-        for pay_app in contract.pay_apps:
-            for line in pay_app.lines:
-                if line.billed_to_date_cents > billed_by_line.get(line.sov_line_id, 0):
-                    billed_by_line[line.sov_line_id] = line.billed_to_date_cents
-        billed = sum(billed_by_line.values())
+        billed = billed_to_date(contract.pay_apps)
         held = _retainage_cents(billed, contract.retainage_pct)
+        committed = co_totals(contract.change_orders)["committed_cents"]
         contract_value += totals["contract_value_cents"]
         billed_total += billed
         retainage_held += held
+        fc = forecast(billed, committed, contract.remaining_estimate_cents,
+                      totals["contract_value_cents"])
         per_contract.append({
             "contract_id": contract.id,
             "contract_number": contract.contract_number,
@@ -244,6 +245,9 @@ def project_dashboard(project_id: int, user=Depends(current_user),
             "retainage_held_cents": held,
             "cost_to_complete_cents": totals["contract_value_cents"] - billed,
             "retainage_pct": contract.retainage_pct,
+            "eac_cents": fc.eac_cents,
+            "variance_cents": fc.variance_cents,
+            "over_budget": fc.over_budget,
         })
         # Cash-flow points: one per pay app, ordered by period end.
         for pay_app in sorted(contract.pay_apps,
@@ -465,6 +469,130 @@ def get_contract_totals(contract_id: int, user=Depends(current_user),
         raise HTTPException(status_code=404, detail="Contract not found")
     _assert_contract_access(user, contract)
     return contract_totals(session, contract)
+
+
+# --- change orders and cost-to-complete forecasting ------------------------
+#
+# Approved COs are committed value: they raise contract value (original +
+# approved COs) and feed the EAC forecast (billed + committed + remaining
+# estimate). Unapproved COs are tracked but excluded until approved. A
+# negative amount is a credit: it lowers contract value and the forecast.
+
+class ChangeOrderIn(BaseModel):
+    co_number: str = Field(min_length=1, max_length=64)
+    description: str = Field(default="", max_length=400)
+    amount_cents: int = Field(ge=-1_000_000_000, le=1_000_000_000)  # negative = credit
+    approved: bool = True
+
+
+def _co_out(co: ChangeOrder) -> dict:
+    return {"id": co.id, "contract_id": co.contract_id, "co_number": co.co_number,
+            "description": co.description, "amount_cents": co.amount_cents,
+            "approved": co.approved}
+
+
+@router.get("/contracts/{contract_id}/change-orders")
+def list_change_orders(contract_id: int, user=Depends(current_user),
+                       session: Session = Depends(get_session)) -> dict:
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    _assert_contract_access(user, contract)
+    rows = sorted(contract.change_orders, key=lambda c: c.id)
+    return {"change_orders": [_co_out(c) for c in rows],
+            "totals": co_totals(rows)}
+
+
+@router.post("/contracts/{contract_id}/change-orders", status_code=201)
+def create_change_order(contract_id: int, body: ChangeOrderIn,
+                        user=Depends(current_user),
+                        session: Session = Depends(get_session)) -> dict:
+    _require_full_access(user)
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    if session.query(ChangeOrder).filter_by(contract_id=contract_id,
+                                            co_number=body.co_number).first():
+        raise HTTPException(status_code=409,
+                            detail=f"Change order {body.co_number} already exists")
+    co = ChangeOrder(contract_id=contract_id, **body.model_dump())
+    session.add(co)
+    session.commit()
+    return _co_out(co)
+
+
+@router.put("/change-orders/{co_id}")
+def update_change_order(co_id: int, body: ChangeOrderIn,
+                        user=Depends(current_user),
+                        session: Session = Depends(get_session)) -> dict:
+    co = session.get(ChangeOrder, co_id)
+    if co is None:
+        raise HTTPException(status_code=404, detail="Change order not found")
+    _require_full_access(user)
+    contract = co.contract
+    if body.co_number != co.co_number:
+        clash = session.query(ChangeOrder).filter(
+            ChangeOrder.contract_id == contract.id,
+            ChangeOrder.co_number == body.co_number,
+            ChangeOrder.id != co.id,
+        ).first()
+        if clash:
+            raise HTTPException(status_code=409,
+                                detail=f"Change order {body.co_number} already exists")
+    for key, value in body.model_dump().items():
+        setattr(co, key, value)
+    session.commit()
+    return _co_out(co)
+
+
+@router.post("/change-orders/{co_id}/approve")
+def set_change_order_approval(co_id: int, approved: bool = True,
+                              user=Depends(current_user),
+                              session: Session = Depends(get_session)) -> dict:
+    """Approve/unapprove a CO. Approval moves it into committed value,
+    which updates contract value and the forecast immediately."""
+    co = session.get(ChangeOrder, co_id)
+    if co is None:
+        raise HTTPException(status_code=404, detail="Change order not found")
+    _require_full_access(user)
+    co.approved = approved
+    session.commit()
+    return _co_out(co)
+
+
+@router.delete("/change-orders/{co_id}", status_code=204)
+def delete_change_order(co_id: int, user=Depends(current_user),
+                        session: Session = Depends(get_session)) -> None:
+    _require_full_access(user)
+    co = session.get(ChangeOrder, co_id)
+    if co is None:
+        raise HTTPException(status_code=404, detail="Change order not found")
+    session.delete(co)
+    session.commit()
+
+
+def _forecast_for(contract: Contract) -> dict:
+    """EAC forecast for one contract: billed + committed + remaining."""
+    billed = billed_to_date(contract.pay_apps)
+    committed = co_totals(contract.change_orders)["committed_cents"]
+    sov_total = sum(line.budget_cents for line in contract.sov_lines)
+    contract_value = contract.original_amount_cents + committed
+    data = forecast(billed, committed, contract.remaining_estimate_cents,
+                    contract_value).to_dict()
+    data["sov_total_cents"] = sov_total
+    data["original_amount_cents"] = contract.original_amount_cents
+    data["unapproved_cents"] = co_totals(contract.change_orders)["unapproved_cents"]
+    return data
+
+
+@router.get("/contracts/{contract_id}/forecast")
+def get_forecast(contract_id: int, user=Depends(current_user),
+                 session: Session = Depends(get_session)) -> dict:
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    _assert_contract_access(user, contract)
+    return _forecast_for(contract)
 
 
 @router.get("/pay-apps")
