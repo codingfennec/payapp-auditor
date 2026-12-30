@@ -319,6 +319,120 @@ function ImportPanel({ token, contractId, canEdit, onNotice, onImported }) {
   )
 }
 
+function WaiverPanel({ token, contractId, canEdit, onNotice }) {
+  const [status, setStatus] = useState(null)
+  const [form, setForm] = useState({ pay_app_number: '', waiver_type: 'conditional', scope: 'partial', amount: '', received: true })
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(() => {
+    api(`/api/contracts/${contractId}/waiver-status`, token)
+      .then(setStatus)
+      .catch((e) => onNotice(e.message))
+  }, [token, contractId, onNotice])
+  useEffect(() => { load() }, [load])
+
+  async function addWaiver(e) {
+    e.preventDefault()
+    const amount = dollarsToCents(form.amount || '0')
+    if (amount === null || amount < 0) { onNotice('Amount must be a non-negative dollar value.'); return }
+    setBusy(true)
+    try {
+      await api(`/api/contracts/${contractId}/lien-waivers`, token, {
+        method: 'POST',
+        body: JSON.stringify({ pay_app_number: form.pay_app_number, waiver_type: form.waiver_type,
+          scope: form.scope, amount_cents: amount, received: form.received }),
+      })
+      setForm({ ...form, amount: '' })
+      load()
+    } catch (err) { onNotice(err.message) } finally { setBusy(false) }
+  }
+
+  async function removeWaiver(w) {
+    try {
+      await api(`/api/lien-waivers/${w.id}`, token, { method: 'DELETE' })
+      load()
+    } catch (err) { onNotice(err.message) }
+  }
+
+  async function runWaiverAudit() {
+    setBusy(true)
+    try {
+      await api(`/api/contracts/${contractId}/waiver-audit`, token, { method: 'POST' })
+      load()
+    } catch (err) { onNotice(err.message) } finally { setBusy(false) }
+  }
+
+  return (
+    <section className="import-panel">
+      <h3>Lien waivers</h3>
+      {!status ? <p>Loading…</p> : (
+        <>
+          <p className="muted">
+            State rule: {status.rule.name}
+            {status.rule.preliminary_notice_required && ' · preliminary notice required'}
+            {status.state ? ` (${status.state})` : ' (default rule)'}
+          </p>
+          <ul className="sov-lines">
+            {status.payments.map((p) => (
+              <li key={p.pay_app_number} className="sov-row">
+                <div className="sov-main">
+                  <span>{p.pay_app_number}</span>
+                  {p.is_final && <span className="badge">final</span>}
+                </div>
+                <div className="sov-side waiver-badges">
+                  <span className={`badge ${p.conditional_received ? 'ok' : 'warn'}`}>
+                    conditional {p.conditional_received ? '✓' : 'missing'}
+                  </span>
+                  <span className={`badge ${p.unconditional_received ? 'ok' : (p.is_final ? 'error' : 'warn')}`}>
+                    unconditional {p.unconditional_received ? '✓' : p.is_final ? 'missing (final)' : 'missing'}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {status.findings.length > 0 && (
+            <ul className="findings">
+              {status.findings.map((f, i) => (
+                <li key={i} className={`finding sev-${f.severity}`}>
+                  <div><strong>{f.rule}</strong> <span className="badge">{f.severity}</span></div>
+                  <div>{f.message}</div>
+                </li>
+              ))}
+            </ul>
+          )}
+          {canEdit && (
+            <div className="card-actions">
+              <button className="btn" disabled={busy} onClick={runWaiverAudit}>
+                {busy ? '…' : 'Run waiver audit'}
+              </button>
+            </div>
+          )}
+          {canEdit && (
+            <form className="sov-form" onSubmit={addWaiver}>
+              <label>Pay app # <input required maxLength={64} value={form.pay_app_number} onChange={(e) => setForm({ ...form, pay_app_number: e.target.value })} /></label>
+              <label>Type
+                <select value={form.waiver_type} onChange={(e) => setForm({ ...form, waiver_type: e.target.value })}>
+                  <option value="conditional">Conditional</option>
+                  <option value="unconditional">Unconditional</option>
+                </select>
+              </label>
+              <label>Scope
+                <select value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>
+                  <option value="partial">Partial</option>
+                  <option value="final">Final</option>
+                </select>
+              </label>
+              <label>Amount $ <input inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="0.00" /></label>
+              <label className="check"><input type="checkbox" checked={form.received} onChange={(e) => setForm({ ...form, received: e.target.checked })} /> Received</label>
+              <button className="btn primary" disabled={busy}>{busy ? '…' : 'Save waiver'}</button>
+            </form>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 function ContractDetail({ token, contractId, canEdit, onNotice, onBack }) {
   const [contract, setContract] = useState(null)
   useEffect(() => {
@@ -337,6 +451,7 @@ function ContractDetail({ token, contractId, canEdit, onNotice, onBack }) {
       </dl>
       <SovEditor token={token} contractId={contractId} canEdit={canEdit} onNotice={onNotice} />
       <ImportPanel token={token} contractId={contractId} canEdit={canEdit} onNotice={onNotice} onImported={() => {}} />
+      <WaiverPanel token={token} contractId={contractId} canEdit={canEdit} onNotice={onNotice} />
     </section>
   )
 }
@@ -432,8 +547,18 @@ function PayAppCard({ token, payApp, onNotice }) {
   const count = findings?.length ?? 0
   return (
     <div>
-      <div><strong>{payApp.pay_app_number}</strong> · <span className="muted">{payApp.period_start} → {payApp.period_end}</span></div>
+      <div><strong>{payApp.pay_app_number}</strong> · <span className="muted">{payApp.period_start} → {payApp.period_end}</span>
+        {payApp.is_final && <span className="badge">final</span>}
+      </div>
       <div className="muted">{payApp.company} · status: {payApp.status}</div>
+      <div className="waiver-badges">
+        {['conditional', 'unconditional'].map((t) => {
+          const received = payApp.waivers?.some((w) => w.waiver_type === t && w.received)
+          return <span key={t} className={`badge ${received ? 'ok' : (t === 'unconditional' && payApp.is_final ? 'error' : 'warn')}`}>
+            {t} {received ? '✓' : 'missing'}
+          </span>
+        })}
+      </div>
       <div className="card-actions">
         <button className="btn small" disabled={busy} onClick={runAudit}>
           {busy ? 'Auditing…' : 'Run audit'}

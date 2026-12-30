@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.0
+- Lien waiver compliance tracker (`backend/app/waivers.py`): pure state
+  rules for conditional/unconditional and partial/final waivers. Rules are
+  encoded for CA, TX, NV, FL, AZ (plus a conservative default for unencoded
+  states) and are runtime-configurable via `PUT /api/waiver-rules/{state}`
+  (overrides persisted in `app_meta`). A final payment lacking a received
+  unconditional waiver raises a high-severity (`error`) finding; missing
+  conditional waivers on progress payments are `warn`; short waiver amounts
+  are flagged.
+- Migration 0002 (reversible, data-preserving): project `state` (drives the
+  state rule), pay app `is_final`, waiver `scope` (partial/final).
+- Waiver API: CRUD (`/api/contracts/{id}/lien-waivers`,
+  `/api/lien-waivers/{id}`), idempotent CSV import with per-row errors
+  (linked to pay apps by number), `GET /waiver-rules`,
+  `GET /contracts/{id}/waiver-status`, `POST /contracts/{id}/waiver-audit`
+  (persists findings onto the affected pay apps). Role-isolated: office
+  roles write, subcontractors read only their own.
+- SPA: lien waiver panel on the contract page (per-payment conditional/
+  unconditional badges, state rule line, findings, waiver form, run waiver
+  audit) and waiver badges on every pay app card. Verified at 1280px and
+  390px with zero console errors and no horizontal overflow.
+- Seed: project state CA; SUB-300's final draw intentionally lacks its
+  unconditional waiver so the tracker demos a live high-severity finding.
+- Tests: +13 pytest (pure rules across 5 states, overrides, CSV import
+  linking/idempotency/row errors, rules endpoint, role isolation, migration
+  0002 reversibility); 69 total.
+
 ## 0.4.0
 - Audit engine v1 (`backend/app/audit.py`): pure rules engine (no DB, no
   side effects) recomputing totals, retainage and net due; seven rules with

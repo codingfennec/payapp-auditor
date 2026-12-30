@@ -21,7 +21,7 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
 
 ## API
 
-- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.4.0"}` (public)
+- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.5.0"}` (public)
 - `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
 - Protected (`Authorization: Bearer <token>`): `GET /api/projects`,
   `GET /api/projects/{id}/contracts`, `GET /api/contracts/{id}`,
@@ -49,6 +49,21 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
   `TOTAL_MISMATCH` (error), `RETAINAGE_MISMATCH` (error),
   `NET_DUE_MISMATCH` (error), `CO_DOUBLE_COUNT` (error),
   `MATERIAL_DOUBLE_BILL` (warn). A clean pay app yields zero findings.
+- Lien waiver tracker (`backend/app/waivers.py`): configurable per-state
+  rules (CA, TX, NV, FL, AZ encoded; conservative default otherwise) over
+  conditional/unconditional and partial/final waivers linked to pay apps.
+  - `GET/POST /api/contracts/{id}/lien-waivers`,
+    `PUT/DELETE /api/lien-waivers/{id}` (idempotent upsert per
+    pay app + type + scope; office roles write).
+  - `POST /api/contracts/{id}/lien-waivers/import` — CSV
+    (`pay_app_number, waiver_type, scope, amount, received, executed_date`),
+    idempotent, per-row errors, linked to pay apps by number.
+  - `GET /api/waiver-rules`, `PUT /api/waiver-rules/{state}` (overrides
+    persisted in `app_meta`).
+  - `GET /api/contracts/{id}/waiver-status` → per-payment conditional/
+    unconditional status + findings; `POST /api/contracts/{id}/waiver-audit`
+    persists findings onto the affected pay apps. A final payment lacking a
+    received unconditional waiver is an **error**-severity finding.
 
 ## Auth & roles
 

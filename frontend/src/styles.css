@@ -366,6 +366,37 @@ h1 {
   width: 90px;
 }
 
+.sov-form select {
+  padding: 9px 10px;
+  border: 1px solid #cfd6df;
+  border-radius: 8px;
+  font-size: 1rem;
+  min-height: 42px;
+  background: #fff;
+}
+
+.sov-form label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.sov-form label.check input[type="checkbox"] {
+  width: 20px;
+  min-height: 20px;
+}
+
+.waiver-badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.waiver-badges .badge {
+  margin-left: 0;
+}
+
 @media (max-width: 480px) {
   .sov-row {
     flex-direction: column;
@@ -425,6 +456,7 @@ h1 {
 
 .badge.warn { background: #fdf3e0; color: #9a6b00; }
 .badge.ok { background: #e8f0ea; color: #1a7f3c; }
+.badge.error { background: #fdecec; color: #c0392b; }
 
 .card-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
 
