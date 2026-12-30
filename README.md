@@ -21,7 +21,7 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
 
 ## API
 
-- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.6.0"}` (public)
+- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.7.0"}` (public)
 - `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
 - Protected (`Authorization: Bearer <token>`): `GET /api/projects`,
   `GET /api/projects/{id}/contracts`, `GET /api/contracts/{id}`,
@@ -54,8 +54,19 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
 - Project financial dashboard: `GET /api/projects/{id}/dashboard` →
   contract value, billed to date (per-SOV-line max across pay apps),
   retainage held (engine's half-up cents rounding), cost to complete,
-  percent billed, per-contract breakdown, and a cash-flow series
+  percent billed, per-contract breakdown (each row carries `eac_cents`,
+  `variance_cents`, `over_budget`), and a cash-flow series
   (per-draw cumulative billed, ordered by period). Role-isolated.
+- Change orders & forecasting (`backend/app/forecast.py`):
+  - `GET/POST /api/contracts/{id}/change-orders` (list with committed/
+    unapproved totals; create with `approved` flag — negative amounts are
+    legal credits), `PUT/DELETE /api/change-orders/{id}`,
+    `POST /api/change-orders/{id}/approve?approved=` (approval moves the CO
+    into committed value, updating contract value and forecast live).
+  - `GET /api/contracts/{id}/forecast` → **EAC = billed to date +
+    committed (approved COs) + remaining estimate**, contract value,
+    variance, and `over_budget` (variance > 0). `remaining_estimate_cents`
+    is set on the contract (`PUT /api/contracts/{id}`).
 - Lien waiver tracker (`backend/app/waivers.py`): configurable per-state
   rules (CA, TX, NV, FL, AZ encoded; conservative default otherwise) over
   conditional/unconditional and partial/final waivers linked to pay apps.

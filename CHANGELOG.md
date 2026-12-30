@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.7.0
+- Change orders & cost-to-complete forecasting (`backend/app/forecast.py`,
+  pure functions): **EAC = billed to date + committed (approved COs) +
+  remaining estimate**; variance = EAC − contract value, with an over-budget
+  alert when the variance is positive. Negative COs are legal credits that
+  lower committed value, contract value, and the forecast.
+- Change order API: `GET/POST /api/contracts/{id}/change-orders`,
+  `PUT/DELETE /api/change-orders/{id}`, `POST /api/change-orders/{id}/
+  approve?approved=` (approval moves a CO into committed value and updates
+  contract value + forecast immediately), `GET /api/contracts/{id}/forecast`.
+  Office-role writes; subcontractors keep read-only access to their own.
+- Migration **0004** (reversible, data-preserving): rebuilds `change_orders`
+  without the `amount >= 0` CHECK (credits) and adds
+  `contracts.remaining_estimate_cents`; downgrade restores the CHECK after
+  the DB-file backup.
+- Dashboard per-contract rows now carry `eac_cents`, `variance_cents`, and
+  `over_budget`; the SPA shows a change-orders panel (approved/pending
+  badges, approve/unapprove, credit rendering, add form) with a variance
+  badge, plus per-contract variance badges on the project dashboard.
+  Verified at 1280px and 390px: zero console errors, no horizontal overflow.
+- Seed: SUB-100 gets a pending CO-002 and a $3,000 remaining estimate so the
+  demo renders a live over-budget variance.
+- Tests: +11 pytest (forecast identity, variance alert, negative credit,
+  mid-project CO, approve transition, role isolation, duplicate rejection,
+  migration 0004 reversibility); 85 total, all green.
+
 ## 0.6.0
 - Audit report UI: pay app detail view with line-by-line SOV rows (budget,
   billed, over-budget badges, stored materials, includes-CO flag), waiver
