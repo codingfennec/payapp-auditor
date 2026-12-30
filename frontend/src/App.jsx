@@ -406,6 +406,57 @@ function ProjectDetail({ token, project, canEdit, onNotice, onBack, onOpenContra
   )
 }
 
+function PayAppCard({ token, payApp, onNotice }) {
+  const [findings, setFindings] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  const loadFindings = useCallback(() => {
+    api(`/api/pay-apps/${payApp.id}/findings`, token)
+      .then(setFindings)
+      .catch((e) => { setFindings([]); onNotice(e.message) })
+  }, [token, payApp.id, onNotice])
+  useEffect(() => { loadFindings() }, [loadFindings])
+
+  async function runAudit() {
+    setBusy(true)
+    try {
+      const res = await api(`/api/pay-apps/${payApp.id}/audit`, token, { method: 'POST' })
+      setFindings(res.findings)
+    } catch (err) {
+      onNotice(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const count = findings?.length ?? 0
+  return (
+    <div>
+      <div><strong>{payApp.pay_app_number}</strong> · <span className="muted">{payApp.period_start} → {payApp.period_end}</span></div>
+      <div className="muted">{payApp.company} · status: {payApp.status}</div>
+      <div className="card-actions">
+        <button className="btn small" disabled={busy} onClick={runAudit}>
+          {busy ? 'Auditing…' : 'Run audit'}
+        </button>
+        {findings === null ? <span className="muted">Findings: …</span>
+          : count === 0 ? <span className="badge ok">Clean — no findings</span>
+          : <span className="badge warn">{count} finding{count === 1 ? '' : 's'}</span>}
+      </div>
+      {findings && count > 0 && (
+        <ul className="findings">
+          {findings.map((f, i) => (
+            <li key={i} className={`finding sev-${f.severity}`}>
+              <div><strong>{f.rule}</strong> <span className="badge">{f.severity}</span></div>
+              <div>{f.message}</div>
+              <div className="muted">{f.detail}</div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 function Dashboard({ token, user, onLogout }) {
   const [tab, setTab] = useState('projects')
   const [view, setView] = useState(null)  // {type: 'project'|'contract', id}
@@ -530,8 +581,7 @@ function Dashboard({ token, user, onLogout }) {
             <ul className="cards">
               {payApps.map((p) => (
                 <li key={p.id} className="card">
-                  <div><strong>{p.pay_app_number}</strong> · <span className="muted">{p.period_start} → {p.period_end}</span></div>
-                  <div className="muted">{p.company} · status: {p.status}</div>
+                  <PayAppCard token={token} payApp={p} onNotice={setNotice} />
                 </li>
               ))}
             </ul>

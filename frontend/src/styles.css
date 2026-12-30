@@ -422,3 +422,14 @@ h1 {
 .manual-line label {
   flex: 1 1 120px;
 }
+
+.badge.warn { background: #fdf3e0; color: #9a6b00; }
+.badge.ok { background: #e8f0ea; color: #1a7f3c; }
+
+.card-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+
+.findings { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; }
+.finding { border: 1px solid #e3e8e3; border-left-width: 4px; border-radius: 8px; padding: 8px 10px; font-size: 0.92rem; }
+.finding.sev-error { border-left-color: #c0392b; }
+.finding.sev-warn { border-left-color: #d9a400; }
+.finding.sev-info { border-left-color: #7f8c8d; }

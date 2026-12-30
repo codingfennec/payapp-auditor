@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.0
+- Audit engine v1 (`backend/app/audit.py`): pure rules engine (no DB, no
+  side effects) recomputing totals, retainage and net due; seven rules with
+  documented rationale — `NEGATIVE_AMOUNT`, `LINE_OVER_BILLED`,
+  `TOTAL_MISMATCH`, `RETAINAGE_MISMATCH`, `NET_DUE_MISMATCH`,
+  `CO_DOUBLE_COUNT`, `MATERIAL_DOUBLE_BILL`. A clean pay app yields zero
+  findings; 500 lines audit in well under 100ms.
+- `POST /api/pay-apps/{id}/audit` runs the engine and persists findings
+  (replaced per run); `GET /api/pay-apps/{id}/findings` lists them.
+  Role-isolated like all draw endpoints.
+- SPA: pay app cards show a Run audit button with persisted findings
+  (severity-coloured), clean badge when zero.
+- Tests: +15 pytest (pure-rule injection per error class, clean zero,
+  purity/perf, API wiring + role isolation); 55 total.
+
 ## 0.3.0
 - Pay application intake: CSV/XLSX import with column mapping (line,
   description, scheduled value, completed to date, stored materials,
@@ -60,3 +75,5 @@
 - run #3: Core domain schema with reversible migrations
 - run #5: Auth, sessions and role permissions
 - run #6: Project, contract and schedule-of-values management
+- run #7: Pay application intake: CSV/XLSX import plus manual entry
+- run #8: Audit engine v1 — pure rules, findings API, SPA audit panel

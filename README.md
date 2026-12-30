@@ -21,7 +21,7 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
 
 ## API
 
-- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.3.0"}` (public)
+- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.4.0"}` (public)
 - `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
 - Protected (`Authorization: Bearer <token>`): `GET /api/projects`,
   `GET /api/projects/{id}/contracts`, `GET /api/contracts/{id}`,
@@ -41,6 +41,14 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
   Expected CSV columns: `pay_app_number, period_start, period_end, line,
   description, scheduled_value, completed_to_date, stored_materials`
   (money as dollars; `change_order` optional).
+- Audit engine v1 (pure rules, `backend/app/audit.py`):
+  `POST /api/pay-apps/{id}/audit` runs the rules and persists findings
+  (replaced on each run); `GET /api/pay-apps/{id}/findings` lists them.
+  Rules — each with a documented rationale in the module docstring:
+  `NEGATIVE_AMOUNT` (error), `LINE_OVER_BILLED` (error),
+  `TOTAL_MISMATCH` (error), `RETAINAGE_MISMATCH` (error),
+  `NET_DUE_MISMATCH` (error), `CO_DOUBLE_COUNT` (error),
+  `MATERIAL_DOUBLE_BILL` (warn). A clean pay app yields zero findings.
 
 ## Auth & roles
 
