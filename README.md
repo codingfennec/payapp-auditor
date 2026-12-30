@@ -83,7 +83,7 @@ Open http://localhost:8000 — the dashboard shows API/DB health.
     persists findings onto the affected pay apps. A final payment lacking a
     received unconditional waiver is an **error**-severity finding.
 - Export & share (0.8.0):
-  - `GET /api/pay-apps/{id}/export.csv` and `GET /api/pay-apps/{id}/export.pdf`
+  - `GET /api/pay-apps/{id}/report.csv` and `GET /api/pay-apps/{id}/report.pdf`
     render the persisted findings — the same rows the UI shows — with
     contract/pay-app context, severity, and suggested fixes. Role-isolated
     (subcontractors get 403 on other companies' draws).

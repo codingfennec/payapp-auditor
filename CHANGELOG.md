@@ -2,9 +2,10 @@
 
 ## 0.8.0
 - **Export, sharing and hardening** (this release):
-  - **CSV/PDF report export**: `GET /api/pay-apps/{id}/export.csv` and
-    `.../export.pdf` render the *persisted* findings — byte-for-byte the
-    same rows the UI shows — with contract/pay-app context and severity.
+  - **CSV/PDF report export**: `GET /api/pay-apps/{id}/report.csv` and
+    `GET /api/pay-apps/{id}/report.pdf` render the *persisted* findings —
+    byte-for-byte the same rows the UI shows — with contract/pay-app
+    context and severity.
     `backend/app/export.py` holds the pure formatters (CSV quoting,
     dependency-free PDF writer). Role-isolated like the rest of the API.
   - **Token share links**: `POST /api/pay-apps/{id}/share` mints a
