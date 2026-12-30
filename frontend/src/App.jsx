@@ -509,6 +509,7 @@ function ProjectDetail({ token, project, canEdit, onNotice, onBack, onOpenContra
           ))}
         </ul>
       )}
+      <ProjectDashboard token={token} projectId={project.id} onNotice={onNotice} />
       {canEdit && (
         <form className="inline-form" onSubmit={addContract}>
           <label>Contract # <input required maxLength={64} value={form.contract_number} onChange={(e) => setForm({ ...form, contract_number: e.target.value })} /></label>
@@ -521,21 +522,124 @@ function ProjectDetail({ token, project, canEdit, onNotice, onBack, onOpenContra
   )
 }
 
-function PayAppCard({ token, payApp, onNotice }) {
+/** Dependency-free SVG cash-flow chart: cumulative billed over draw periods. */
+function CashFlowChart({ points }) {
+  if (!points || points.length === 0) return <p className="muted">No draws yet.</p>
+  const W = 320, H = 110, PAD = 8
+  const max = Math.max(...points.map((p) => p.cumulative_billed_cents), 1)
+  const x = (i) => points.length === 1 ? W / 2
+    : PAD + (i / (points.length - 1)) * (W - 2 * PAD)
+  const y = (v) => H - PAD - (v / max) * (H - 2 * PAD)
+  const line = points.map((p, i) => `${x(i)},${y(p.cumulative_billed_cents)}`).join(' ')
+  return (
+    <svg className="chart" viewBox={`0 0 ${W} ${H}`} role="img"
+         aria-label="Cumulative billed cash flow chart">
+      <line x1={PAD} y1={H - PAD} x2={W - PAD} y2={H - PAD} stroke="#d5ddd5" />
+      <polyline points={line} fill="none" stroke="#1a7f3c" strokeWidth="2" />
+      {points.map((p, i) => (
+        <circle key={p.pay_app_id} cx={x(i)} cy={y(p.cumulative_billed_cents)} r="3.5" fill="#1a7f3c">
+          <title>{`${p.pay_app_number} (${p.period_end}): ${cents(p.cumulative_billed_cents)} cumulative`}</title>
+        </circle>
+      ))}
+    </svg>
+  )
+}
+
+/** Project financial dashboard: billed / retainage / cost-to-complete + cash flow. */
+function ProjectDashboard({ token, projectId, onNotice }) {
+  const [data, setData] = useState(null)
+  const load = useCallback(() => {
+    api(`/api/projects/${projectId}/dashboard`, token).then(setData).catch((e) => onNotice(e.message))
+  }, [token, projectId, onNotice])
+  useEffect(() => { load() }, [load])
+
+  if (!data) return <p className="muted">Loading dashboard…</p>
+  return (
+    <section>
+      <h3>Financial dashboard</h3>
+      <div className="stat-grid">
+        <div className="stat"><span className="muted">Contract value</span><strong>{cents(data.contract_value_cents)}</strong></div>
+        <div className="stat"><span className="muted">Billed to date</span><strong>{cents(data.billed_to_date_cents)}</strong></div>
+        <div className="stat"><span className="muted">Retainage held</span><strong>{cents(data.retainage_held_cents)}</strong></div>
+        <div className="stat"><span className="muted">Cost to complete</span><strong>{cents(data.cost_to_complete_cents)}</strong></div>
+        <div className="stat"><span className="muted">Percent billed</span><strong>{data.percent_billed}%</strong></div>
+      </div>
+      <h4>Cash flow</h4>
+      <CashFlowChart points={data.cash_flow} />
+      {data.cash_flow.length > 0 && (
+        <ul className="cash-list">
+          {data.cash_flow.map((p) => (
+            <li key={p.pay_app_id}>
+              <span>{p.pay_app_number} · {p.contract_number}</span>
+              <span className="muted">{p.period_end}</span>
+              <span>+{cents(p.this_period_cents)}</span>
+              <strong>{cents(p.cumulative_billed_cents)}</strong>
+            </li>
+          ))}
+        </ul>
+      )}
+      <h4>Per contract</h4>
+      <ul className="cash-list">
+        {data.contracts.map((c) => (
+          <li key={c.contract_id}>
+            <span>{c.contract_number} · {c.company}</span>
+            <span className="muted">retainage {c.retainage_pct}%</span>
+            <span>billed {cents(c.billed_to_date_cents)}</span>
+            <strong>{cents(c.cost_to_complete_cents)} to go</strong>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+const SEV_LABEL = { error: 'error', warn: 'warning', info: 'info' }
+
+function FindingList({ findings }) {
+  if (!findings || findings.length === 0) {
+    return <p className="badge ok">Clean — no findings</p>
+  }
+  return (
+    <ul className="findings">
+      {findings.map((f, i) => (
+        <li key={i} className={`finding sev-${f.severity}`}>
+          <div className="finding-head">
+            <strong>{f.rule}</strong>
+            <span className={`badge sev-${f.severity}`}>{SEV_LABEL[f.severity] || f.severity}</span>
+          </div>
+          <div>{f.message}</div>
+          {f.detail && <div className="muted">{f.detail}</div>}
+          {f.suggestion && <div className="suggestion">Suggested fix: {f.suggestion}</div>}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** Half-up cents rounding, matching the backend engine. */
+function retainageCents(total, pct) {
+  return Math.round((total * pct) / 100)
+}
+
+function PayAppDetail({ token, payAppId, canEdit, onNotice, onBack }) {
+  const [payApp, setPayApp] = useState(null)
   const [findings, setFindings] = useState(null)
   const [busy, setBusy] = useState(false)
 
-  const loadFindings = useCallback(() => {
-    api(`/api/pay-apps/${payApp.id}/findings`, token)
+  const load = useCallback(() => {
+    api(`/api/pay-apps/${payAppId}`, token)
+      .then(setPayApp)
+      .catch((e) => onNotice(e.message))
+    api(`/api/pay-apps/${payAppId}/findings`, token)
       .then(setFindings)
       .catch((e) => { setFindings([]); onNotice(e.message) })
-  }, [token, payApp.id, onNotice])
-  useEffect(() => { loadFindings() }, [loadFindings])
+  }, [token, payAppId, onNotice])
+  useEffect(() => { load() }, [load])
 
   async function runAudit() {
     setBusy(true)
     try {
-      const res = await api(`/api/pay-apps/${payApp.id}/audit`, token, { method: 'POST' })
+      const res = await api(`/api/pay-apps/${payAppId}/audit`, token, { method: 'POST' })
       setFindings(res.findings)
     } catch (err) {
       onNotice(err.message)
@@ -544,41 +648,76 @@ function PayAppCard({ token, payApp, onNotice }) {
     }
   }
 
+  if (!payApp) return <p>Loading…</p>
+
+  const billed = payApp.lines.reduce((s, l) => s + l.billed_to_date_cents, 0)
+  const held = retainageCents(billed, payApp.retainage_pct)
   const count = findings?.length ?? 0
+
   return (
-    <div>
-      <div><strong>{payApp.pay_app_number}</strong> · <span className="muted">{payApp.period_start} → {payApp.period_end}</span>
+    <section>
+      <button className="btn" onClick={onBack}>← Back</button>
+      <h2>
+        {payApp.pay_app_number}
         {payApp.is_final && <span className="badge">final</span>}
-      </div>
-      <div className="muted">{payApp.company} · status: {payApp.status}</div>
+      </h2>
+      <dl className="kv">
+        <dt>Period</dt><dd>{payApp.period_start} → {payApp.period_end}</dd>
+        <dt>Company</dt><dd>{payApp.company}</dd>
+        <dt>Status</dt><dd>{payApp.status}</dd>
+      </dl>
+
       <div className="waiver-badges">
         {['conditional', 'unconditional'].map((t) => {
           const received = payApp.waivers?.some((w) => w.waiver_type === t && w.received)
-          return <span key={t} className={`badge ${received ? 'ok' : (t === 'unconditional' && payApp.is_final ? 'error' : 'warn')}`}>
-            {t} {received ? '✓' : 'missing'}
-          </span>
+          return (
+            <span key={t} className={`badge ${received ? 'ok' : (t === 'unconditional' && payApp.is_final ? 'error' : 'warn')}`}>
+              {t} {received ? '✓' : 'missing'}
+            </span>
+          )
         })}
       </div>
+
+      <div className="stat-grid">
+        <div className="stat"><span className="muted">Billed to date</span><strong>{cents(billed)}</strong></div>
+        <div className="stat"><span className="muted">Retainage held</span><strong>{cents(held)}</strong></div>
+        <div className="stat"><span className="muted">Net due</span><strong>{cents(billed - held)}</strong></div>
+      </div>
+
+      <h3>Lines</h3>
+      <ul className="sov-lines">
+        {payApp.lines.map((l) => {
+          const over = l.billed_to_date_cents - l.budget_cents
+          return (
+            <li key={l.line_number} className="sov-row">
+              <div className="sov-main">
+                <span className="sov-num">#{l.line_number}</span>
+                <span className="sov-desc">{l.description}</span>
+              </div>
+              <div className="sov-side">
+                {l.includes_change_order && <span className="badge warn">includes CO</span>}
+                <span className="muted">budget {cents(l.budget_cents)}</span>
+                <strong>billed {cents(l.billed_to_date_cents)}</strong>
+                {over > 0 && <span className="badge error">over by {cents(over)}</span>}
+                {l.stored_materials_cents > 0 &&
+                  <span className="muted">stored {cents(l.stored_materials_cents)}</span>}
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+
+      <h3>Audit findings</h3>
       <div className="card-actions">
-        <button className="btn small" disabled={busy} onClick={runAudit}>
+        <button className="btn" disabled={busy} onClick={runAudit}>
           {busy ? 'Auditing…' : 'Run audit'}
         </button>
         {findings === null ? <span className="muted">Findings: …</span>
           : count === 0 ? <span className="badge ok">Clean — no findings</span>
           : <span className="badge warn">{count} finding{count === 1 ? '' : 's'}</span>}
       </div>
-      {findings && count > 0 && (
-        <ul className="findings">
-          {findings.map((f, i) => (
-            <li key={i} className={`finding sev-${f.severity}`}>
-              <div><strong>{f.rule}</strong> <span className="badge">{f.severity}</span></div>
-              <div>{f.message}</div>
-              <div className="muted">{f.detail}</div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+      {findings !== null && <FindingList findings={findings} />}
+    </section>
   )
 }
 
@@ -700,18 +839,27 @@ function Dashboard({ token, user, onLogout }) {
       )}
 
       {tab === 'payapps' && (
-        <section>
-          <h2>Draw requests{user.role === 'subcontractor' ? ' (yours only)' : ''}</h2>
-          {!payApps ? <p>Loading…</p> : payApps.length === 0 ? <p className="muted">No pay apps yet.</p> : (
-            <ul className="cards">
-              {payApps.map((p) => (
-                <li key={p.id} className="card">
-                  <PayAppCard token={token} payApp={p} onNotice={setNotice} />
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+        view?.type === 'payapp' ? (
+          <PayAppDetail token={token} payAppId={view.id} canEdit={canEdit}
+            onNotice={setNotice} onBack={() => setView(null)} />
+        ) : (
+          <section>
+            <h2>Draw requests{user.role === 'subcontractor' ? ' (yours only)' : ''}</h2>
+            {!payApps ? <p>Loading…</p> : payApps.length === 0 ? <p className="muted">No pay apps yet.</p> : (
+              <ul className="cards">
+                {payApps.map((p) => (
+                  <li key={p.id} className="card">
+                    <button className="card-link" onClick={() => setView({ type: 'payapp', id: p.id })}>
+                      <strong>{p.pay_app_number}</strong> · <span className="muted">{p.company}</span>
+                      <div className="muted">{p.period_start} → {p.period_end} · status {p.status}</div>
+                      {p.is_final && <span className="badge">final</span>}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )
       )}
     </main>
   )

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.6.0
+- Audit report UI: pay app detail view with line-by-line SOV rows (budget,
+  billed, over-budget badges, stored materials, includes-CO flag), waiver
+  status badges, billed/retainage/net-due stats, and findings rendered with
+  severity badges, rationale, and a **suggested fix** per finding; Run audit
+  button re-runs the engine live.
+- Every audit rule now ships a `suggestion` (actionable next step);
+  persisted via migration **0003** (reversible: adds `audit_findings.
+  suggestion` and `sov_lines.includes_change_order`, both dropped on
+  downgrade with data preserved via the backup-first path).
+- Project financial dashboard: `GET /api/projects/{id}/dashboard`
+  (contract value, billed to date, retainage held, cost to complete,
+  percent billed, per-contract rows, cash-flow series) reconciles exactly
+  with the engine's rounding; role-isolated for subcontractors.
+- SPA: dashboard stat cards + dependency-free SVG cash-flow chart on the
+  project page; pay app cards now open the detail view. Verified at 1280px
+  and 390px: zero console errors, zero failed requests, no horizontal
+  overflow.
+- Seed: SUB-100 gets a second draw (PA-002) with **three injected errors**
+  (two over-billed lines + a change order double-counted via the new SOV
+  flag); the seed runs the audit engine so findings render immediately.
+- Tests: +5 pytest (dashboard reconciliation, cash-flow reconciliation,
+  role isolation, 404, migration 0003 reversibility); 74 total. Also added
+  `tests/conftest.py` pinning one fresh test DB per run (fixes stale-DB
+  flakiness across modules).
+
 ## 0.5.0
 - Lien waiver compliance tracker (`backend/app/waivers.py`): pure state
   rules for conditional/unconditional and partial/final waivers. Rules are

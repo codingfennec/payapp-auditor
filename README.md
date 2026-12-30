@@ -21,7 +21,7 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
 
 ## API
 
-- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.5.0"}` (public)
+- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.6.0"}` (public)
 - `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
 - Protected (`Authorization: Bearer <token>`): `GET /api/projects`,
   `GET /api/projects/{id}/contracts`, `GET /api/contracts/{id}`,
@@ -49,6 +49,13 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
   `TOTAL_MISMATCH` (error), `RETAINAGE_MISMATCH` (error),
   `NET_DUE_MISMATCH` (error), `CO_DOUBLE_COUNT` (error),
   `MATERIAL_DOUBLE_BILL` (warn). A clean pay app yields zero findings.
+  Every finding carries a `suggestion` — the actionable correction to show
+  the reviewer.
+- Project financial dashboard: `GET /api/projects/{id}/dashboard` →
+  contract value, billed to date (per-SOV-line max across pay apps),
+  retainage held (engine's half-up cents rounding), cost to complete,
+  percent billed, per-contract breakdown, and a cash-flow series
+  (per-draw cumulative billed, ordered by period). Role-isolated.
 - Lien waiver tracker (`backend/app/waivers.py`): configurable per-state
   rules (CA, TX, NV, FL, AZ encoded; conservative default otherwise) over
   conditional/unconditional and partial/final waivers linked to pay apps.

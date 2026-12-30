@@ -465,3 +465,53 @@ h1 {
 .finding.sev-error { border-left-color: #c0392b; }
 .finding.sev-warn { border-left-color: #d9a400; }
 .finding.sev-info { border-left-color: #7f8c8d; }
+
+.finding-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.badge.sev-error { background: #fdecec; color: #c0392b; }
+.badge.sev-warn { background: #fdf3e0; color: #9a6b00; }
+.badge.sev-info { background: #eef1f4; color: #5a6472; }
+.suggestion { margin-top: 4px; color: #1a5c33; }
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.stat {
+  background: #fff;
+  border: 1px solid #e2e6ec;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+}
+
+.chart {
+  width: 100%;
+  height: auto;
+  background: #fff;
+  border: 1px solid #e2e6ec;
+  border-radius: 10px;
+  display: block;
+}
+
+.cash-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+.cash-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  background: #fff;
+  border: 1px solid #e2e6ec;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 0.9rem;
+}
+
+@media (max-width: 480px) {
+  .stat-grid { grid-template-columns: 1fr 1fr; }
+  .cash-list li { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .finding { font-size: 0.88rem; }
+}
