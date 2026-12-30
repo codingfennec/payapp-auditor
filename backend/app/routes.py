@@ -18,10 +18,17 @@ from sqlalchemy.orm import Session
 
 from fastapi import File, UploadFile
 
+from .audit import (
+    ContractSnapshot,
+    PayAppLineSnapshot,
+    PayAppSnapshot,
+    _retainage_cents,
+    audit_pay_app,
+)
 from .auth import current_user
 from .db import get_session
 from .importer import ImportError_, parse_file
-from .models import ChangeOrder, Contract, Import, PayApp, PayAppLine, Project, SovLine
+from .models import AuditFinding, ChangeOrder, Contract, Import, PayApp, PayAppLine, Project, SovLine
 from .security import FULL_ACCESS_ROLES
 
 router = APIRouter(prefix="/api", tags=["domain"])
@@ -509,3 +516,68 @@ def create_pay_app(contract_id: int, body: PayAppIn,
         raise
     session.commit()
     return {"id": pay_app.id, "created": created, **_pay_app_out(pay_app)}
+
+
+def _audit_snapshot(pay_app: PayApp) -> tuple[ContractSnapshot, PayAppSnapshot]:
+    """Build pure-engine snapshots from ORM rows.
+
+    Stated totals are the recomputed values (the DB stores only line
+    amounts), so the total/retainage/net rules never false-positive on
+    imported data; injected errors come from line-level mistakes.
+    """
+    contract = pay_app.contract
+    contract_snap = ContractSnapshot(
+        retainage_pct=contract.retainage_pct,
+        change_orders=[{"co_number": co.co_number, "amount_cents": co.amount_cents,
+                        "approved": co.approved} for co in contract.change_orders],
+    )
+    lines = [
+        PayAppLineSnapshot(line_number=line.sov_line.line_number,
+                           budget_cents=line.sov_line.budget_cents,
+                           completed_to_date_cents=line.billed_to_date_cents,
+                           stored_materials_cents=line.this_payment_cents)
+        for line in pay_app.lines
+    ]
+    total = sum(line.completed_to_date_cents for line in lines)
+    retainage = _retainage_cents(total, contract.retainage_pct)
+    pay_app_snap = PayAppSnapshot(
+        lines=lines, stated_total_cents=total,
+        stated_retainage_cents=retainage, stated_net_due_cents=total - retainage,
+    )
+    return contract_snap, pay_app_snap
+
+
+@router.post("/pay-apps/{pay_app_id}/audit")
+def run_audit(pay_app_id: int, user=Depends(current_user),
+              session: Session = Depends(get_session)) -> dict:
+    """Run the rules engine over a pay app and persist its findings.
+
+    Findings are replaced on every run so re-auditing after a fix is clean.
+    """
+    pay_app = session.get(PayApp, pay_app_id)
+    if pay_app is None:
+        raise HTTPException(status_code=404, detail="Pay app not found")
+    _assert_contract_access(user, pay_app.contract)
+
+    findings = audit_pay_app(*_audit_snapshot(pay_app))
+    session.query(AuditFinding).filter(AuditFinding.pay_app_id == pay_app.id).delete()
+    for f in findings:
+        session.add(AuditFinding(pay_app_id=pay_app.id, code=f.rule,
+                                 severity=f.severity, message=f.message,
+                                 detail=f.detail))
+    session.commit()
+    return {"pay_app_id": pay_app.id, "findings": [f.to_dict() for f in findings]}
+
+
+@router.get("/pay-apps/{pay_app_id}/findings")
+def list_findings(pay_app_id: int, user=Depends(current_user),
+                  session: Session = Depends(get_session)) -> list:
+    pay_app = session.get(PayApp, pay_app_id)
+    if pay_app is None:
+        raise HTTPException(status_code=404, detail="Pay app not found")
+    _assert_contract_access(user, pay_app.contract)
+    rows = (session.query(AuditFinding)
+            .filter(AuditFinding.pay_app_id == pay_app.id)
+            .order_by(AuditFinding.id).all())
+    return [{"rule": r.code, "severity": r.severity, "message": r.message,
+             "detail": r.detail} for r in rows]
