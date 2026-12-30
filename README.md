@@ -1,11 +1,54 @@
-# Co-Agent Sandbox
+# PayApp Auditor
 
-This repository is the co-agent's private lab. Every BUILD creates a worktree
-here on branch `co-agent/build-<id>` and the agent invents or improves small
-standalone artifacts of its own choosing.
+Subcontractor draw review & lien waiver compliance.
 
-Rules:
-- Nothing in this repo is the co-agent's own source; the daemon and its dashboard
-  live in a separate repository.
-- One build at a time, bounded by memory and wall-clock caps.
-- Work is reviewed before it is kept; nothing here ships automatically.
+## Stack
+
+- **Backend**: FastAPI + SQLAlchemy/SQLite (`backend/`)
+- **Frontend**: React + Vite SPA (`frontend/`)
+- **One start script**: `./start.sh` boots API on **:8000** and SPA on **:5173** (Vite proxies `/api` to the API).
+
+## Quickstart
+
+```bash
+cp .env.example .env   # set SECRET_KEY; DB path comes from DB_PATH (default data/payapp.db)
+./start.sh             # boots API (:8000) and SPA (:5173)
+```
+
+Open http://localhost:5173 — the dashboard shows API/DB health.
+
+**Stop**: Ctrl-C in the terminal running `./start.sh` (both processes are trapped and terminated).
+
+## API
+
+- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.1.0"}`
+
+## Configuration (env only — nothing hardcoded)
+
+| Var | Purpose | Default |
+| --- | --- | --- |
+| `SECRET_KEY` | App secret | generated random (dev) |
+| `DB_PATH` | SQLite file path | `data/payapp.db` |
+| `API_PORT` | API port | `8000` |
+| `UI_PORT` | SPA port | `5173` |
+| `APP_VERSION` | Version reported by `/api/health` | `0.1.0` |
+
+`.env` is gitignored; commit changes to `.env.example`.
+
+## Tests
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r backend/requirements.txt pytest
+.venv/bin/python -m pytest backend/tests -q
+```
+
+## Layout
+
+```
+backend/app/     FastAPI app (config, db, models, main)
+backend/tests/   pytest smoke tests
+frontend/        Vite React SPA
+start.sh         single start script (API + SPA)
+logs/            api.log, ui.log
+data/            SQLite database (gitignored)
+```
