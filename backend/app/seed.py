@@ -6,8 +6,6 @@ original amounts, so the dataset is internally consistent by construction.
 """
 from __future__ import annotations
 
-import hashlib
-
 from sqlalchemy import Engine, delete, text
 from sqlalchemy.orm import Session
 
@@ -27,9 +25,11 @@ from .models import (
 DEMO_PASSWORD = "demo-password-not-a-secret"
 
 
-def hash_password(password: str, salt: bytes = b"payapp-demo-salt") -> str:
-    """PBKDF2-HMAC-SHA256; deterministic salt keeps the seed reproducible."""
-    return hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 100_000).hex()
+def hash_password(password: str) -> str:
+    """argon2id — never plaintext; deterministic test assertions use the prefix."""
+    from .security import hash_password as _hash
+
+    return _hash(password)
 
 
 # (contract_number, sub name/email/company, original_cents, retainage_pct, SOV lines)
@@ -78,7 +78,11 @@ def seed(engine: Engine) -> dict[str, int]:
                      password_hash=hash_password(DEMO_PASSWORD), role="owner", company="City of Riverside")
         auditor = User(name="Audra Auditor", email="auditor@payapp.demo",
                        password_hash=hash_password(DEMO_PASSWORD), role="auditor", company="PayApp Auditor LLC")
-        session.add_all([owner, auditor])
+        pm = User(name="Pat PM", email="pm@payapp.demo",
+                  password_hash=hash_password(DEMO_PASSWORD), role="pm", company="Riverside Dev Group")
+        accountant = User(name="Alex Accountant", email="accountant@payapp.demo",
+                          password_hash=hash_password(DEMO_PASSWORD), role="accountant", company="Riverside Dev Group")
+        session.add_all([owner, auditor, pm, accountant])
         session.flush()  # assign PKs so FK columns can reference ids
 
         project = Project(name="Riverside Mixed-Use Development",
@@ -86,12 +90,12 @@ def seed(engine: Engine) -> dict[str, int]:
         session.add(project)
 
         import_record = Import(filename="riverside_pay_apps.csv", format="csv",
-                               row_count=3, error_count=0, imported_by=auditor.id)
+                               row_count=3, error_count=0, imported_by=accountant.id)
         session.add(import_record)
 
         counts = {"users": 0, "contracts": 0, "sov_lines": 0, "pay_apps": 0,
                   "pay_app_lines": 0, "lien_waivers": 0, "change_orders": 0}
-        counts["users"] = 2
+        counts["users"] = 4
         counts["contracts"] = 3
 
         first_pay_app_id = None

@@ -17,3 +17,4 @@
 - `./start.sh` boots API on :8000 and SPA on :5173 (Vite proxies `/api`).
 - pytest smoke test for `/api/health`.
 - Secrets/DB path from env vars only (`SECRET_KEY`, `DB_PATH`, `.env.example`).
+- run #3: Core domain schema with reversible migrations

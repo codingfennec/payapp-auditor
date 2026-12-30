@@ -23,6 +23,12 @@ def _fk_pragma_on_connect(dbapi_connection, _record):
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False)
 
 
+def get_session():
+    """FastAPI dependency yielding a request-scoped session."""
+    with SessionLocal() as session:
+        yield session
+
+
 def check_db() -> bool:
     """Return True if the database is reachable."""
     from sqlalchemy import text

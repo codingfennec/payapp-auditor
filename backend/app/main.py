@@ -5,6 +5,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .config import VERSION
+from .auth import router as auth_router
+from .routes import router as domain_router
 from .db import check_db, init_db
 
 
@@ -37,3 +39,7 @@ def health() -> dict:
         "db": "ok" if db_ok else "error",
         "version": VERSION,
     }
+
+
+app.include_router(auth_router)
+app.include_router(domain_router)

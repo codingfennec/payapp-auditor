@@ -138,10 +138,10 @@ def test_seed_produces_coherent_dataset(engine):
         )).all()
         assert len(waivers) == 6
 
-        # each of the 3 subs is a distinct user with a hashed (non-plaintext) password
+        # each of the 3 subs is a distinct user with an argon2 (never plaintext) hash
         subs = conn.execute(text("SELECT password_hash FROM users WHERE role = 'subcontractor'")).all()
         assert len(subs) == 3
-        assert all(h != "demo-password-not-a-secret" and len(h[0]) == 64 for h in subs)
+        assert all(h[0].startswith("$argon2") for h in subs)
 
 
 def test_seed_is_idempotent(engine):
