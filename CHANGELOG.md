@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0
+- Pay application intake: CSV/XLSX import with column mapping (line,
+  description, scheduled value, completed to date, stored materials,
+  change order) plus a preview step showing every parsed row.
+- Idempotent re-import keyed on contract + pay app number + period:
+  matching pay apps are updated (lines replaced), never duplicated.
+- Per-row error report with 1-based row numbers; malformed rows are
+  skipped without aborting the batch (unknown SOV lines, bad money,
+  missing required fields).
+- Manual pay app entry (same idempotency key) for office roles.
+- SPA: import panel on the contract page (file preview table with error
+  highlighting, manual entry form), responsive, zero console errors.
+- Tests: +9 pytest against committed CSV and XLSX fixtures (40 total).
+
 ## 0.2.2
 - Project/contract/SOV CRUD: create, read, update, delete for projects,
   contracts, and schedule-of-values lines (office roles; subcontractors

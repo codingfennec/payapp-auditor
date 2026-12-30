@@ -19,4 +19,4 @@ SECRET_KEY: str = os.environ.get("SECRET_KEY") or secrets.token_urlsafe(32)
 DB_PATH: str = os.environ.get("DB_PATH", str(BASE_DIR.parent / "data" / "payapp.db"))
 DATABASE_URL: str = os.environ.get("DATABASE_URL") or f"sqlite:///{DB_PATH}"
 API_PORT: int = int(os.environ.get("API_PORT", "8000"))
-VERSION: str = os.environ.get("APP_VERSION", "0.2.0")
+VERSION: str = os.environ.get("APP_VERSION", "0.3.0")

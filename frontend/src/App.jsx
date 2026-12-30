@@ -6,7 +6,7 @@ function api(path, token, options = {}) {
   return fetch(path, {
     ...options,
     headers: {
-      'Content-Type': 'application/json',
+      ...(options.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.headers || {}),
     },
@@ -216,6 +216,109 @@ function SovEditor({ token, contractId, canEdit, onNotice }) {
   )
 }
 
+function ImportPanel({ token, contractId, canEdit, onNotice, onImported }) {
+  const [file, setFile] = useState(null)
+  const [preview, setPreview] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [manual, setManual] = useState({ number: '', start: '', end: '' })
+  const [manualLines, setManualLines] = useState([{ line_number: '1', completed: '', stored: '' }])
+
+  async function doPreview() {
+    if (!file) return
+    setBusy(true)
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      setPreview(await api(`/api/contracts/${contractId}/pay-apps/import/preview`, token, { method: 'POST', body: form }))
+    } catch (err) { onNotice(err.message) } finally { setBusy(false) }
+  }
+
+  async function doImport() {
+    if (!file) return
+    setBusy(true)
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const res = await api(`/api/contracts/${contractId}/pay-apps/import`, token, { method: 'POST', body: form })
+      onNotice(`Imported: ${res.created.length} created, ${res.updated.length} updated, ${res.error_count} row errors.`)
+      setFile(null); setPreview(null)
+      onImported()
+    } catch (err) { onNotice(err.message) } finally { setBusy(false) }
+  }
+
+  async function addManual(e) {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      const lines = manualLines
+        .filter((l) => l.line_number !== '')
+        .map((l) => ({ line_number: Number(l.line_number),
+          completed_to_date_cents: dollarsToCents(l.completed) ?? 0,
+          stored_materials_cents: dollarsToCents(l.stored) ?? 0 }))
+      await api(`/api/contracts/${contractId}/pay-apps`, token, {
+        method: 'POST',
+        body: JSON.stringify({ pay_app_number: manual.number, period_start: manual.start, period_end: manual.end, lines }),
+      })
+      onNotice('Pay app saved.')
+      setManual({ number: '', start: '', end: '' })
+      setManualLines([{ line_number: '1', completed: '', stored: '' }])
+      onImported()
+    } catch (err) { onNotice(err.message) } finally { setBusy(false) }
+  }
+
+  return (
+    <section className="import-panel">
+      <h3>Pay application intake</h3>
+      {canEdit ? (
+        <>
+          <form className="inline-form" onSubmit={(e) => { e.preventDefault(); doPreview() }}>
+            <label className="grow">File (.csv / .xlsx)
+              <input type="file" accept=".csv,.xlsx" onChange={(e) => { setFile(e.target.files[0] || null); setPreview(null) }} />
+            </label>
+            <button className="btn" disabled={busy || !file}>Preview</button>
+            <button className="btn primary" disabled={busy || !file} onClick={doImport}>Import</button>
+          </form>
+          {preview && (
+            <div className="preview">
+              <p className="muted">{preview.rows.length} rows · {preview.error_count} errors</p>
+              <div className="preview-scroll">
+                <table className="preview-table">
+                  <thead><tr><th>Row</th><th>App</th><th>Period</th><th>Line</th><th>Completed</th><th>Stored</th><th>Errors</th></tr></thead>
+                  <tbody>
+                    {preview.rows.map((r) => (
+                      <tr key={r.row_number} className={r.ok ? '' : 'row-error'}>
+                        <td>{r.row_number}</td><td>{r.pay_app_number}</td>
+                        <td>{r.period_start} → {r.period_end}</td><td>{r.line}</td>
+                        <td>{cents(r.completed_to_date_cents)}</td><td>{cents(r.stored_materials_cents)}</td>
+                        <td>{r.errors.join('; ')}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+          <form className="sov-form" onSubmit={addManual}>
+            <label>App # <input required maxLength={64} value={manual.number} onChange={(e) => setManual({ ...manual, number: e.target.value })} /></label>
+            <label>Period start <input type="date" value={manual.start} onChange={(e) => setManual({ ...manual, start: e.target.value })} /></label>
+            <label>Period end <input type="date" value={manual.end} onChange={(e) => setManual({ ...manual, end: e.target.value })} /></label>
+            {manualLines.map((l, i) => (
+              <div className="manual-line" key={i}>
+                <label>Line # <input required type="number" min="1" value={l.line_number} onChange={(e) => setManualLines(manualLines.map((x, j) => j === i ? { ...x, line_number: e.target.value } : x))} /></label>
+                <label>Completed $ <input inputMode="decimal" value={l.completed} onChange={(e) => setManualLines(manualLines.map((x, j) => j === i ? { ...x, completed: e.target.value } : x))} placeholder="0.00" /></label>
+                <label>Stored $ <input inputMode="decimal" value={l.stored} onChange={(e) => setManualLines(manualLines.map((x, j) => j === i ? { ...x, stored: e.target.value } : x))} placeholder="0.00" /></label>
+                {manualLines.length > 1 && <button type="button" className="btn small" onClick={() => setManualLines(manualLines.filter((_, j) => j !== i))}>✕</button>}
+              </div>
+            ))}
+            <button type="button" className="btn small" onClick={() => setManualLines([...manualLines, { line_number: '', completed: '', stored: '' }])}>+ line</button>
+            <button className="btn primary" disabled={busy}>Save pay app</button>
+          </form>
+        </>
+      ) : <p className="muted">Import requires an office role.</p>}
+    </section>
+  )
+}
+
 function ContractDetail({ token, contractId, canEdit, onNotice, onBack }) {
   const [contract, setContract] = useState(null)
   useEffect(() => {
@@ -233,6 +336,7 @@ function ContractDetail({ token, contractId, canEdit, onNotice, onBack }) {
         <dt>Status</dt><dd>{contract.status}</dd>
       </dl>
       <SovEditor token={token} contractId={contractId} canEdit={canEdit} onNotice={onNotice} />
+      <ImportPanel token={token} contractId={contractId} canEdit={canEdit} onNotice={onNotice} onImported={() => {}} />
     </section>
   )
 }

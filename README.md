@@ -21,7 +21,7 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
 
 ## API
 
-- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.2.0"}` (public)
+- `GET /api/health` → `{"status": "ok", "db": "ok", "version": "0.3.0"}` (public)
 - `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`
 - Protected (`Authorization: Bearer <token>`): `GET /api/projects`,
   `GET /api/projects/{id}/contracts`, `GET /api/contracts/{id}`,
@@ -33,6 +33,14 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
   approved change orders), retainage in cents, difference, and
   `within_tolerance` (1% of contract value, minimum $1). Money is integer
   cents everywhere; SOV line budgets must be ≥ 0.
+- Pay app intake: `POST /api/contracts/{id}/pay-apps/import/preview`
+  (CSV/XLSX, no writes) and `POST /api/contracts/{id}/pay-apps/import`
+  (idempotent on contract + app number + period; malformed rows reported
+  with row numbers, batch continues). Manual entry:
+  `POST /api/contracts/{id}/pay-apps` with the same idempotency key.
+  Expected CSV columns: `pay_app_number, period_start, period_end, line,
+  description, scheduled_value, completed_to_date, stored_materials`
+  (money as dollars; `change_order` optional).
 
 ## Auth & roles
 
