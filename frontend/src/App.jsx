@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 const TOKEN_KEY = 'payapp.token'
 
@@ -76,20 +76,272 @@ function Login({ onLoggedIn }) {
 
 const ROLE_LABELS = { owner: 'Owner', pm: 'Project Manager', accountant: 'Accountant', subcontractor: 'Subcontractor', auditor: 'Auditor' }
 
-function Dashboard({ token, user, onLogout }) {
-  const [tab, setTab] = useState('payapps')
-  const [payApps, setPayApps] = useState(null)
-  const [contracts, setContracts] = useState(null)
-  const [projects, setProjects] = useState([])
-  const [error, setError] = useState('')
+const cents = (c) => `$${(c / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
 
+/** Parse a dollar string like "1,234.56" or "1234.5" into cents. */
+function dollarsToCents(text) {
+  const n = Number(String(text).replace(/[$,]/g, ''))
+  if (!Number.isFinite(n)) return null
+  return Math.round(n * 100)
+}
+
+function TotalsPanel({ totals }) {
+  if (!totals) return null
+  const ok = totals.within_tolerance
+  return (
+    <div className="totals-panel">
+      <div><span className="muted">SOV total</span><strong>{cents(totals.sov_total_cents)}</strong></div>
+      <div><span className="muted">Contract value</span><strong>{cents(totals.contract_value_cents)}</strong></div>
+      <div><span className="muted">Retainage</span><strong>{cents(totals.retainage_cents)}</strong></div>
+      <div><span className="muted">Difference</span><strong className={ok ? 'ok' : 'error'}>{cents(totals.diff_cents)}</strong></div>
+      <div className={`pill ${ok ? 'ok' : 'error'}`}>{ok ? 'Reconciled' : 'Out of tolerance'}</div>
+    </div>
+  )
+}
+
+function SovEditor({ token, contractId, canEdit, onNotice }) {
+  const [lines, setLines] = useState(null)
+  const [totals, setTotals] = useState(null)
+  const [form, setForm] = useState({ line_number: '', description: '', budget: '' })
+  const [editingId, setEditingId] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(() => {
+    api(`/api/contracts/${contractId}/sov`, token)
+      .then((data) => { setLines(data.lines); setTotals(data.totals) })
+      .catch((e) => onNotice(e.message))
+  }, [token, contractId, onNotice])
+
+  useEffect(() => { load() }, [load])
+
+  /** Recompute the totals panel locally from the current lines (immediate feedback). */
+  function recomputeLocal(nextLines) {
+    if (!totals) return
+    const sov = nextLines.reduce((s, l) => s + l.budget_cents, 0)
+    const diff = sov - totals.contract_value_cents
+    setTotals({ ...totals, sov_total_cents: sov, diff_cents: diff,
+      within_tolerance: Math.abs(diff) <= totals.tolerance_cents })
+  }
+
+  async function submit(e) {
+    e.preventDefault()
+    const budget = dollarsToCents(form.budget)
+    if (budget === null || budget < 0) { onNotice('Budget must be a non-negative dollar amount.'); return }
+    setBusy(true)
+    try {
+      const body = { line_number: Number(form.line_number), description: form.description, budget_cents: budget }
+      if (editingId) {
+        await api(`/api/sov-lines/${editingId}`, token, { method: 'PUT', body: JSON.stringify(body) })
+      } else {
+        await api(`/api/contracts/${contractId}/sov`, token, { method: 'POST', body: JSON.stringify(body) })
+      }
+      setForm({ line_number: '', description: '', budget: '' })
+      setEditingId(null)
+      load()
+    } catch (err) {
+      onNotice(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function saveEdit(line, patch) {
+    // optimistic: apply locally and recompute totals immediately
+    const nextLines = lines.map((l) => (l.id === line.id ? { ...l, ...patch } : l))
+    setLines(nextLines)
+    recomputeLocal(nextLines)
+    try {
+      const data = await api(`/api/sov-lines/${line.id}`, token, {
+        method: 'PUT',
+        body: JSON.stringify({ line_number: patch.line_number ?? line.line_number,
+          description: patch.description ?? line.description,
+          budget_cents: patch.budget_cents ?? line.budget_cents }),
+      })
+      setTotals(data.totals)  // authoritative totals from the server
+    } catch (err) {
+      onNotice(err.message)
+      load()  // roll back to server state on failure
+    }
+  }
+
+  async function remove(line) {
+    try {
+      await api(`/api/sov-lines/${line.id}`, token, { method: 'DELETE' })
+      load()
+    } catch (err) {
+      onNotice(err.message)
+    }
+  }
+
+  return (
+    <section className="sov">
+      <h3>Schedule of values</h3>
+      {!lines ? <p>Loading…</p> : (
+        <>
+          <ul className="sov-lines">
+            {lines.map((l) => (
+              <li key={l.id} className="sov-row">
+                <div className="sov-main">
+                  <span className="sov-num">#{l.line_number}</span>
+                  <span className="sov-desc">{l.description}</span>
+                </div>
+                <div className="sov-side">
+                  <strong>{cents(l.budget_cents)}</strong>
+                  {canEdit && (
+                    <span className="sov-actions">
+                      <button className="btn small" onClick={() => {
+                        setEditingId(l.id)
+                        setForm({ line_number: String(l.line_number), description: l.description, budget: (l.budget_cents / 100).toFixed(2) })
+                      }}>Edit</button>
+                      <button className="btn small" onClick={() => remove(l)}>Delete</button>
+                    </span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          <TotalsPanel totals={totals} />
+          {canEdit && (
+            <form className="sov-form" onSubmit={submit}>
+              <label>Line # <input type="number" min="1" required value={form.line_number} onChange={(e) => setForm({ ...form, line_number: e.target.value })} /></label>
+              <label className="grow">Description <input required maxLength={400} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
+              <label>Budget $ <input required inputMode="decimal" value={form.budget} onChange={(e) => setForm({ ...form, budget: e.target.value })} placeholder="0.00" /></label>
+              <button className="btn primary" disabled={busy}>{busy ? '…' : editingId ? 'Save line' : 'Add line'}</button>
+              {editingId && <button type="button" className="btn" onClick={() => { setEditingId(null); setForm({ line_number: '', description: '', budget: '' }) }}>Cancel</button>}
+            </form>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+function ContractDetail({ token, contractId, canEdit, onNotice, onBack }) {
+  const [contract, setContract] = useState(null)
   useEffect(() => {
-    api('/api/projects', token).then(setProjects).catch((e) => setError(e.message))
-    api('/api/pay-apps', token).then(setPayApps).catch((e) => setError(e.message))
-    api('/api/projects/1/contracts', token).then(setContracts).catch(() => setContracts([]))
-  }, [token])
+    api(`/api/contracts/${contractId}`, token).then(setContract).catch((e) => onNotice(e.message))
+  }, [token, contractId, onNotice])
+  if (!contract) return <p>Loading…</p>
+  return (
+    <section>
+      <button className="btn" onClick={onBack}>← Back</button>
+      <h2>{contract.contract_number}</h2>
+      <dl className="kv">
+        <dt>Subcontractor</dt><dd>{contract.sub_name} · {contract.company}</dd>
+        <dt>Original amount</dt><dd>{cents(contract.original_amount_cents)}</dd>
+        <dt>Retainage</dt><dd>{contract.retainage_pct}%</dd>
+        <dt>Status</dt><dd>{contract.status}</dd>
+      </dl>
+      <SovEditor token={token} contractId={contractId} canEdit={canEdit} onNotice={onNotice} />
+    </section>
+  )
+}
 
-  const cents = (c) => `$${(c / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`
+function ProjectDetail({ token, project, canEdit, onNotice, onBack, onOpenContract }) {
+  const [contracts, setContracts] = useState(null)
+  const [form, setForm] = useState({ contract_number: '', amount: '', retainage: '10' })
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(() => {
+    api(`/api/projects/${project.id}/contracts`, token).then(setContracts).catch((e) => onNotice(e.message))
+  }, [token, project.id, onNotice])
+  useEffect(() => { load() }, [load])
+
+  async function addContract(e) {
+    e.preventDefault()
+    const amount = dollarsToCents(form.amount)
+    const retainage = Number(form.retainage)
+    if (amount === null || amount < 0) { onNotice('Amount must be a non-negative dollar value.'); return }
+    if (!(retainage >= 0 && retainage <= 20)) { onNotice('Retainage must be between 0 and 20%.'); return }
+    setBusy(true)
+    try {
+      await api(`/api/projects/${project.id}/contracts`, token, {
+        method: 'POST',
+        body: JSON.stringify({ contract_number: form.contract_number, original_amount_cents: amount, retainage_pct: retainage }),
+      })
+      setForm({ contract_number: '', amount: '', retainage: '10' })
+      load()
+    } catch (err) {
+      onNotice(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section>
+      <button className="btn" onClick={onBack}>← Back</button>
+      <h2>{project.name}</h2>
+      <dl className="kv">
+        <dt>Owner</dt><dd>{project.owner_name}</dd>
+        <dt>Budget</dt><dd>{cents(project.budget_cents)}</dd>
+        <dt>Status</dt><dd>{project.status}</dd>
+      </dl>
+      <h3>Contracts</h3>
+      {!contracts ? <p>Loading…</p> : contracts.length === 0 ? <p className="muted">No contracts yet.</p> : (
+        <ul className="cards">
+          {contracts.map((c) => (
+            <li key={c.id} className="card">
+              <button className="card-link" onClick={() => onOpenContract(c.id)}>
+                <strong>{c.contract_number}</strong> · <span className="muted">{c.company}</span>
+                <div className="muted">Original {cents(c.original_amount_cents)} · retainage {c.retainage_pct}%</div>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {canEdit && (
+        <form className="inline-form" onSubmit={addContract}>
+          <label>Contract # <input required maxLength={64} value={form.contract_number} onChange={(e) => setForm({ ...form, contract_number: e.target.value })} /></label>
+          <label>Original $ <input required inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="0.00" /></label>
+          <label>Retainage % <input type="number" min="0" max="20" step="0.1" value={form.retainage} onChange={(e) => setForm({ ...form, retainage: e.target.value })} /></label>
+          <button className="btn primary" disabled={busy}>{busy ? '…' : 'Add contract'}</button>
+        </form>
+      )}
+    </section>
+  )
+}
+
+function Dashboard({ token, user, onLogout }) {
+  const [tab, setTab] = useState('projects')
+  const [view, setView] = useState(null)  // {type: 'project'|'contract', id}
+  const [projects, setProjects] = useState(null)
+  const [contracts, setContracts] = useState(null)
+  const [payApps, setPayApps] = useState(null)
+  const [notice, setNotice] = useState('')
+  const [form, setForm] = useState({ name: '', owner_name: '', budget: '' })
+  const [busy, setBusy] = useState(false)
+
+  const canEdit = user.role !== 'subcontractor'
+
+  const load = useCallback(() => {
+    api('/api/projects', token).then(setProjects).catch((e) => setNotice(e.message))
+    api('/api/contracts', token).then(setContracts).catch(() => setContracts([]))
+    api('/api/pay-apps', token).then(setPayApps).catch(() => setPayApps([]))
+  }, [token])
+  useEffect(() => { load() }, [load])
+
+  async function addProject(e) {
+    e.preventDefault()
+    const budget = dollarsToCents(form.budget || '0')
+    if (budget === null || budget < 0) { setNotice('Budget must be a non-negative dollar value.'); return }
+    setBusy(true)
+    try {
+      await api('/api/projects', token, {
+        method: 'POST',
+        body: JSON.stringify({ name: form.name, owner_name: form.owner_name, budget_cents: budget }),
+      })
+      setForm({ name: '', owner_name: '', budget: '' })
+      load()
+    } catch (err) {
+      setNotice(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const selectedProject = view?.type === 'project' ? projects?.find((p) => p.id === view.id) : null
+  const selectedContractId = view?.type === 'contract' ? view.id : null
 
   return (
     <main className="app">
@@ -104,13 +356,68 @@ function Dashboard({ token, user, onLogout }) {
         </div>
       </header>
 
-      {error && <p className="error" role="alert">{error}</p>}
+      {notice && <p className="error" role="alert">{notice}</p>}
 
       <nav className="tabs">
-        <button className={tab === 'payapps' ? 'tab active' : 'tab'} onClick={() => setTab('payapps')}>Pay apps</button>
-        <button className={tab === 'contracts' ? 'tab active' : 'tab'} onClick={() => setTab('contracts')}>Contracts</button>
-        <button className={tab === 'projects' ? 'tab active' : 'tab'} onClick={() => setTab('projects')}>Projects</button>
+        <button className={tab === 'projects' ? 'tab active' : 'tab'} onClick={() => { setTab('projects'); setView(null) }}>Projects</button>
+        <button className={tab === 'contracts' ? 'tab active' : 'tab'} onClick={() => { setTab('contracts'); setView(null) }}>Contracts</button>
+        <button className={tab === 'payapps' ? 'tab active' : 'tab'} onClick={() => { setTab('payapps'); setView(null) }}>Pay apps</button>
       </nav>
+
+      {tab === 'projects' && (
+        view?.type === 'project' && selectedProject ? (
+          <ProjectDetail token={token} project={selectedProject} canEdit={canEdit}
+            onNotice={setNotice} onBack={() => setView(null)}
+            onOpenContract={(id) => { setTab('contracts'); setView({ type: 'contract', id }); }} />
+        ) : (
+          <section>
+            <h2>Projects{user.role === 'subcontractor' ? '' : ''}</h2>
+            {!projects ? <p>Loading…</p> : projects.length === 0 ? <p className="muted">No projects yet.</p> : (
+              <ul className="cards">
+                {projects.map((p) => (
+                  <li key={p.id} className="card">
+                    <button className="card-link" onClick={() => setView({ type: 'project', id: p.id })}>
+                      <strong>{p.name}</strong>
+                      <div className="muted">{p.owner_name} · budget {cents(p.budget_cents)} · {p.status}</div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {canEdit && (
+              <form className="inline-form" onSubmit={addProject}>
+                <label>Name <input required maxLength={200} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+                <label>Owner <input maxLength={200} value={form.owner_name} onChange={(e) => setForm({ ...form, owner_name: e.target.value })} /></label>
+                <label>Budget $ <input inputMode="decimal" value={form.budget} onChange={(e) => setForm({ ...form, budget: e.target.value })} placeholder="0.00" /></label>
+                <button className="btn primary" disabled={busy}>{busy ? '…' : 'Add project'}</button>
+              </form>
+            )}
+          </section>
+        )
+      )}
+
+      {tab === 'contracts' && (
+        selectedContractId ? (
+          <ContractDetail token={token} contractId={selectedContractId} canEdit={canEdit}
+            onNotice={setNotice} onBack={() => setView(null)} />
+        ) : (
+          <section>
+            <h2>Contracts{user.role === 'subcontractor' ? ' (yours only)' : ''}</h2>
+            {!contracts ? <p>Loading…</p> : contracts.length === 0 ? <p className="muted">No contracts yet.</p> : (
+              <ul className="cards">
+                {contracts.map((c) => (
+                  <li key={c.id} className="card">
+                    <button className="card-link" onClick={() => setView({ type: 'contract', id: c.id })}>
+                      <strong>{c.contract_number}</strong> · <span className="muted">{c.company}</span>
+                      <div className="muted">Original {cents(c.original_amount_cents)} · retainage {c.retainage_pct}%</div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )
+      )}
 
       {tab === 'payapps' && (
         <section>
@@ -125,36 +432,6 @@ function Dashboard({ token, user, onLogout }) {
               ))}
             </ul>
           )}
-        </section>
-      )}
-
-      {tab === 'contracts' && (
-        <section>
-          <h2>Contracts</h2>
-          {!contracts ? <p>Loading…</p> : (
-            <ul className="cards">
-              {contracts.map((c) => (
-                <li key={c.id} className="card">
-                  <div><strong>{c.contract_number}</strong> · <span className="muted">{c.company}</span></div>
-                  <div className="muted">Original {cents(c.original_amount_cents)} · retainage {c.retainage_pct}%</div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
-
-      {tab === 'projects' && (
-        <section>
-          <h2>Projects</h2>
-          <ul className="cards">
-            {projects.map((p) => (
-              <li key={p.id} className="card">
-                <div><strong>{p.name}</strong></div>
-                <div className="muted">{p.owner_name} · budget {cents(p.budget_cents)} · {p.status}</div>
-              </li>
-            ))}
-          </ul>
         </section>
       )}
     </main>

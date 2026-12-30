@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.2
+- Project/contract/SOV CRUD: create, read, update, delete for projects,
+  contracts, and schedule-of-values lines (office roles; subcontractors
+  read-only, own contracts only).
+- Computed totals per contract: SOV total = sum of line budgets; contract
+  value = original amount + approved change orders; retainage rounded to
+  cents (half-up); reconciliation flagged within 1% tolerance (min $1).
+- Every mutation response carries fresh totals, and the SPA recomputes the
+  totals panel immediately on edit (optimistic, rolled back on error).
+- SPA drill-down: projects → contracts → SOV editor with running totals,
+  responsive at 390px and desktop, zero console errors / no horizontal overflow.
+- Tests: +8 pytest (reconciliation, out-of-tolerance, immediate recompute,
+  cent rounding, zero values, negative rejection, conflicts, role isolation).
+
 ## 0.2.1
 - Auth: register/login with argon2id password hashing (never plaintext).
 - HMAC-signed session tokens (env `SECRET_KEY`, 12h expiry); invalid/expired/
@@ -30,3 +44,4 @@
 - pytest smoke test for `/api/health`.
 - Secrets/DB path from env vars only (`SECRET_KEY`, `DB_PATH`, `.env.example`).
 - run #3: Core domain schema with reversible migrations
+- run #5: Auth, sessions and role permissions

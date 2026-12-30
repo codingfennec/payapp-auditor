@@ -28,6 +28,7 @@ app.add_middleware(
 
 
 @app.get("/api/health")
+@app.get("/health", include_in_schema=False)
 def health() -> dict:
     db_ok = False
     try:

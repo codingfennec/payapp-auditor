@@ -42,7 +42,7 @@ echo "Starting API on :$API_PORT ..."
 API_PID=$!
 
 echo "Starting SPA on :$UI_PORT ..."
-(cd "$ROOT/frontend" && npm run dev -- --port "$UI_PORT") > "$ROOT/logs/ui.log" 2>&1 &
+(cd "$ROOT/frontend" && npm run dev -- --host 0.0.0.0 --port "$UI_PORT") > "$ROOT/logs/ui.log" 2>&1 &
 UI_PID=$!
 
 echo "PayApp Auditor running: API http://localhost:$API_PORT  SPA http://localhost:$UI_PORT"

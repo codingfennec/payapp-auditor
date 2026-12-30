@@ -26,6 +26,13 @@ Open http://localhost:5173 — the dashboard shows API/DB health.
 - Protected (`Authorization: Bearer <token>`): `GET /api/projects`,
   `GET /api/projects/{id}/contracts`, `GET /api/contracts/{id}`,
   `GET /api/pay-apps`, `GET /api/pay-apps/{id}`
+- CRUD (office roles only): `POST/PUT/DELETE /api/projects[/{id}]`,
+  `POST /api/projects/{id}/contracts`, `PUT/DELETE /api/contracts/{id}`,
+  `GET/POST /api/contracts/{id}/sov`, `PUT/DELETE /api/sov-lines/{id}`
+- `GET /api/contracts/{id}/totals` → SOV total, contract value (original +
+  approved change orders), retainage in cents, difference, and
+  `within_tolerance` (1% of contract value, minimum $1). Money is integer
+  cents everywhere; SOV line budgets must be ≥ 0.
 
 ## Auth & roles
 
