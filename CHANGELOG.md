@@ -45,3 +45,4 @@
 - Secrets/DB path from env vars only (`SECRET_KEY`, `DB_PATH`, `.env.example`).
 - run #3: Core domain schema with reversible migrations
 - run #5: Auth, sessions and role permissions
+- run #6: Project, contract and schedule-of-values management

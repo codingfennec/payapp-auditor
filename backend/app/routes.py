@@ -16,9 +16,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from fastapi import File, UploadFile
+
 from .auth import current_user
 from .db import get_session
-from .models import ChangeOrder, Contract, PayApp, Project, SovLine
+from .importer import ImportError_, parse_file
+from .models import ChangeOrder, Contract, Import, PayApp, PayAppLine, Project, SovLine
 from .security import FULL_ACCESS_ROLES
 
 router = APIRouter(prefix="/api", tags=["domain"])
@@ -118,6 +121,13 @@ def _pay_app_out(pay_app: PayApp) -> dict:
         "period_end": pay_app.period_end,
         "status": pay_app.status,
         "company": pay_app.contract.user.company if pay_app.contract and pay_app.contract.user else "",
+        "lines": [
+            {"line_number": line.sov_line.line_number,
+             "description": line.sov_line.description,
+             "billed_to_date_cents": line.billed_to_date_cents,
+             "stored_materials_cents": line.this_payment_cents}
+            for line in pay_app.lines
+        ],
     }
 
 
@@ -345,3 +355,157 @@ def get_pay_app(pay_app_id: int, user=Depends(current_user),
         raise HTTPException(status_code=404, detail="Pay app not found")
     _assert_contract_access(user, pay_app.contract)
     return _pay_app_out(pay_app)
+
+# --- pay application intake: CSV/XLSX import + manual entry ---------------
+
+class PayAppLineIn(BaseModel):
+    line_number: int = Field(ge=1)
+    completed_to_date_cents: int = Field(default=0, ge=0)
+    stored_materials_cents: int = Field(default=0, ge=0)
+
+
+class PayAppIn(BaseModel):
+    pay_app_number: str = Field(min_length=1, max_length=64)
+    period_start: str = Field(default="", max_length=32)
+    period_end: str = Field(default="", max_length=32)
+    lines: list[PayAppLineIn] = Field(default_factory=list)
+
+
+def _upsert_pay_app(session: Session, contract: Contract, body: PayAppIn,
+                    import_id: int | None = None) -> tuple[PayApp, bool]:
+    """Create or update a pay app keyed on contract + app number + period.
+
+    Returns ``(pay_app, created)``. Rows referencing unknown SOV lines raise
+    HTTPException 422 so the caller can report them per row.
+    """
+    pay_app = session.query(PayApp).filter(
+        PayApp.contract_id == contract.id,
+        PayApp.pay_app_number == body.pay_app_number,
+        PayApp.period_start == body.period_start,
+        PayApp.period_end == body.period_end,
+    ).one_or_none()
+    created = pay_app is None
+    if created:
+        pay_app = PayApp(contract_id=contract.id, pay_app_number=body.pay_app_number,
+                         period_start=body.period_start, period_end=body.period_end,
+                         import_id=import_id)
+        session.add(pay_app)
+        session.flush()
+    elif import_id is not None:
+        pay_app.import_id = import_id
+
+    sov_by_number = {line.line_number: line.id for line in contract.sov_lines}
+    seen: set[int] = set()
+    for item in body.lines:
+        sov_line_id = sov_by_number.get(item.line_number)
+        if sov_line_id is None:
+            raise HTTPException(status_code=422,
+                                detail=f"unknown SOV line {item.line_number}")
+        existing = session.query(PayAppLine).filter(
+            PayAppLine.pay_app_id == pay_app.id,
+            PayAppLine.sov_line_id == sov_line_id,
+        ).one_or_none()
+        if existing:
+            existing.billed_to_date_cents = item.completed_to_date_cents
+            existing.this_payment_cents = item.stored_materials_cents
+        else:
+            session.add(PayAppLine(pay_app_id=pay_app.id, sov_line_id=sov_line_id,
+                                   billed_to_date_cents=item.completed_to_date_cents,
+                                   this_payment_cents=item.stored_materials_cents))
+        seen.add(sov_line_id)
+    # Drop stale lines that are no longer in the incoming batch.
+    stale = session.query(PayAppLine).filter(
+        PayAppLine.pay_app_id == pay_app.id,
+        PayAppLine.sov_line_id.not_in(seen or {-1}),
+    ).all()
+    for line in stale:
+        session.delete(line)
+    return pay_app, created
+
+
+@router.post("/contracts/{contract_id}/pay-apps/import/preview")
+def import_preview(contract_id: int, file: UploadFile = File(...),
+                   user=Depends(current_user),
+                   session: Session = Depends(get_session)) -> dict:
+    """Parse a CSV/XLSX upload and return per-row errors without writing."""
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    _assert_contract_access(user, contract)
+    try:
+        preview = parse_file(file.filename or "", file.file.read())
+    except ImportError_ as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    known_lines = {line.line_number for line in contract.sov_lines}
+    for row in preview.rows:
+        if row.ok and row.line not in known_lines:
+            row.errors.append(f"unknown SOV line {row.line}")
+    return preview.to_dict()
+
+
+@router.post("/contracts/{contract_id}/pay-apps/import", status_code=201)
+def import_pay_apps(contract_id: int, file: UploadFile = File(...),
+                    user=Depends(current_user),
+                    session: Session = Depends(get_session)) -> dict:
+    """Idempotent CSV/XLSX import: valid rows create/update pay apps;
+    malformed rows are reported with row numbers and never abort the batch.
+    """
+    _require_full_access(user)
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    try:
+        preview = parse_file(file.filename or "", file.file.read())
+    except ImportError_ as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    sov_by_number = {line.line_number: line for line in contract.sov_lines}
+    groups: dict[tuple[str, str, str], list] = {}
+    errors: list[dict] = []
+    for row in preview.rows:
+        if not row.ok:
+            errors.append({"row": row.row_number, "errors": row.errors})
+            continue
+        if row.line not in sov_by_number:
+            errors.append({"row": row.row_number,
+                           "errors": [f"unknown SOV line {row.line}"]})
+            continue
+        groups.setdefault((row.pay_app_number, row.period_start, row.period_end), []).append(row)
+
+    record = Import(filename=file.filename or "upload", row_count=len(preview.rows),
+                    error_count=len(errors), imported_by=user.id)
+    session.add(record)
+    session.flush()
+
+    created_ids: list[int] = []
+    updated_ids: list[int] = []
+    for (number, start, end), rows in groups.items():
+        body = PayAppIn(pay_app_number=number, period_start=start, period_end=end,
+                        lines=[PayAppLineIn(line_number=r.line,
+                                            completed_to_date_cents=r.completed_to_date_cents,
+                                            stored_materials_cents=r.stored_materials_cents)
+                               for r in rows])
+        pay_app, created = _upsert_pay_app(session, contract, body, import_id=record.id)
+        (created_ids if created else updated_ids).append(pay_app.id)
+
+    session.commit()
+    return {"import_id": record.id, "created": created_ids, "updated": updated_ids,
+            "errors": errors, "error_count": len(errors)}
+
+
+@router.post("/contracts/{contract_id}/pay-apps", status_code=201)
+def create_pay_app(contract_id: int, body: PayAppIn,
+                   user=Depends(current_user),
+                   session: Session = Depends(get_session)) -> dict:
+    """Manual entry, same idempotency key as file import."""
+    _require_full_access(user)
+    contract = session.get(Contract, contract_id)
+    if contract is None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    try:
+        pay_app, created = _upsert_pay_app(session, contract, body)
+    except HTTPException as exc:
+        session.rollback()
+        raise
+    session.commit()
+    return {"id": pay_app.id, "created": created, **_pay_app_out(pay_app)}
